@@ -36,6 +36,14 @@ const rule = (style: 'solid' | 'dashed' = 'dashed', weight = 1): React.CSSProper
     margin: '8px 0',
 });
 
+const rowStyle = (extra?: React.CSSProperties): React.CSSProperties => ({
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'baseline',
+    gap: 6,
+    ...extra,
+});
+
 export const BoletaPrinter = forwardRef<HTMLDivElement, BoletaProps>(({
     mode, tableNumber, saleCode, guests, waiter, tipPercent = 0, tipAmount, date = new Date(), heading, paymentLabel,
 }, ref) => {
@@ -57,22 +65,23 @@ export const BoletaPrinter = forwardRef<HTMLDivElement, BoletaProps>(({
         <div
             ref={ref}
             style={{
-                width: '58mm',
-                maxWidth: '58mm',
+                width: '48mm',
+                maxWidth: '48mm',
                 color: '#000',
                 background: '#fff',
                 fontFamily: 'Arial, Helvetica, sans-serif',
-                fontSize: '12px',
+                fontSize: '11px',
                 lineHeight: 1.3,
-                padding: '3mm 2.5mm 18mm',
+                padding: '2mm 2mm 18mm',
                 boxSizing: 'border-box',
                 wordBreak: 'break-word',
+                overflowWrap: 'anywhere',
             }}
         >
             <style>{`
                 @page { size: 58mm auto; margin: 0; }
                 @media print {
-                    html, body { margin: 0 !important; width: 58mm !important; max-width: 58mm !important; }
+                    html, body { margin: 0 !important; padding: 0 !important; width: 48mm !important; max-width: 48mm !important; }
                 }
             `}</style>
 
@@ -81,7 +90,7 @@ export const BoletaPrinter = forwardRef<HTMLDivElement, BoletaProps>(({
                 <img
                     src="/assets/products/LOGO SVG.svg"
                     alt="Lo Más Rico"
-                    style={{ height: '26mm', width: 'auto', filter: 'brightness(0)', display: 'inline-block' }}
+                    style={{ height: '22mm', width: 'auto', filter: 'brightness(0)', display: 'inline-block' }}
                 />
                 <div style={{ fontSize: 10, fontWeight: 700, letterSpacing: 2, marginTop: 4 }}>CEVICHERÍA</div>
             </div>
@@ -89,12 +98,12 @@ export const BoletaPrinter = forwardRef<HTMLDivElement, BoletaProps>(({
             <div style={rule('solid', 2)} />
 
             <div style={{ textAlign: 'center' }}>
-                <div style={{ fontSize: 17, fontWeight: 900, textTransform: 'uppercase' }}>{title}</div>
-                <div style={{ fontSize: 11, marginTop: 2 }}>
+                <div style={{ fontSize: 15, fontWeight: 900, textTransform: 'uppercase' }}>{title}</div>
+                <div style={{ fontSize: 10, marginTop: 2 }}>
                     {day} · {time}{saleCode ? ` · ${saleCode}` : ''}
                 </div>
-                {waiter && <div style={{ fontSize: 11 }}>Te atendió {waiter}</div>}
-                {paymentLabel && <div style={{ fontSize: 11, marginTop: 2 }}>Pago: {paymentLabel}</div>}
+                {waiter && <div style={{ fontSize: 10 }}>Te atendió {waiter}</div>}
+                {paymentLabel && <div style={{ fontSize: 10, marginTop: 2 }}>Pago: {paymentLabel}</div>}
             </div>
 
             <div style={rule('solid', 2)} />
@@ -102,25 +111,24 @@ export const BoletaPrinter = forwardRef<HTMLDivElement, BoletaProps>(({
             {guests.map((g, gi) => (
                 <div key={gi} style={{ marginBottom: showGuestHeaders ? 6 : 0 }}>
                     {showGuestHeaders && (
-                        <div style={{
-                            display: 'flex', justifyContent: 'space-between', alignItems: 'baseline',
-                            fontSize: 13, fontWeight: 900, textTransform: 'uppercase',
+                        <div style={rowStyle({
+                            fontSize: 12, fontWeight: 900, textTransform: 'uppercase',
                             borderBottom: '1px solid #000', paddingBottom: 2, marginBottom: 4, marginTop: gi ? 8 : 0,
-                        }}>
-                            <span>{g.name}</span>
-                            <span>{clp(guestTotal(g))}</span>
+                        })}>
+                            <span style={{ minWidth: 0, flex: 1 }}>{g.name}</span>
+                            <span style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>{clp(guestTotal(g))}</span>
                         </div>
                     )}
                     {g.items.map((item, ii) => {
                         const lines = modifierLines(item);
                         return (
                             <div key={ii} style={{ padding: '3px 0' }}>
-                                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, fontWeight: 700 }}>
-                                    <span>{packChoiceFromModifiers(item.modifiers) ? saleLineTitle(item.name, item.quantity, item.modifiers) : `${item.quantity} × ${item.name}`}</span>
-                                    <span style={{ whiteSpace: 'nowrap' }}>{clp(item.price * item.quantity)}</span>
+                                <div style={rowStyle({ fontWeight: 700 })}>
+                                    <span style={{ minWidth: 0, flex: 1 }}>{packChoiceFromModifiers(item.modifiers) ? saleLineTitle(item.name, item.quantity, item.modifiers) : `${item.quantity} × ${item.name}`}</span>
+                                    <span style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>{clp(item.price * item.quantity)}</span>
                                 </div>
                                 {lines.map((line, li) => (
-                                    <div key={li} style={{ paddingLeft: 12, fontSize: 11 }}>· {line}</div>
+                                    <div key={li} style={{ paddingLeft: 10, fontSize: 10 }}>· {line}</div>
                                 ))}
                             </div>
                         );
@@ -130,35 +138,35 @@ export const BoletaPrinter = forwardRef<HTMLDivElement, BoletaProps>(({
 
             <div style={rule('dashed')} />
 
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+            <div style={rowStyle()}>
                 <span>Consumo</span>
-                <span>{clp(subtotal)}</span>
+                <span style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>{clp(subtotal)}</span>
             </div>
             {tip > 0 && (
-                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <div style={rowStyle()}>
                     <span>Propina{pct > 0 ? ` (${pct}%)` : ''}</span>
-                    <span>{clp(tip)}</span>
+                    <span style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>{clp(tip)}</span>
                 </div>
             )}
 
             <div style={rule('solid', 2)} />
 
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 18, fontWeight: 900 }}>
+            <div style={rowStyle({ fontSize: 16, fontWeight: 900 })}>
                 <span>TOTAL</span>
-                <span>{clp(subtotal + tip)}</span>
+                <span style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>{clp(subtotal + tip)}</span>
             </div>
             {tip > 0 && (
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, marginTop: 2 }}>
+                <div style={rowStyle({ fontSize: 10, marginTop: 2 })}>
                     <span>Sin propina</span>
-                    <span>{clp(subtotal)}</span>
+                    <span style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>{clp(subtotal)}</span>
                 </div>
             )}
 
             <div style={rule('solid', 2)} />
 
-            <div style={{ textAlign: 'center', marginTop: 10 }}>
-                <div style={{ fontSize: 15, fontWeight: 900 }}>¡Gracias por venir!</div>
-                <div style={{ fontSize: 12, marginTop: 4 }}>
+            <div style={{ textAlign: 'center', marginTop: 8 }}>
+                <div style={{ fontSize: 14, fontWeight: 900 }}>¡Gracias por venir!</div>
+                <div style={{ fontSize: 11, marginTop: 4 }}>
                     {isPos ? (
                         <>Te esperamos pronto con más limón y ají.</>
                     ) : (
@@ -169,8 +177,8 @@ export const BoletaPrinter = forwardRef<HTMLDivElement, BoletaProps>(({
                         </>
                     )}
                 </div>
-                <div style={{ fontSize: 12, fontWeight: 700, marginTop: 8 }}>@cevichelomasrico</div>
-                <div style={{ fontSize: 9, marginTop: 10 }}>
+                <div style={{ fontSize: 11, fontWeight: 700, marginTop: 6 }}>@cevichelomasrico</div>
+                <div style={{ fontSize: 9, marginTop: 8 }}>
                     {isPos
                         ? `${tip > 0 ? 'La propina es voluntaria · ' : ''}Documento interno · no es boleta SII`
                         : 'La propina es voluntaria · Documento no válido como boleta'}

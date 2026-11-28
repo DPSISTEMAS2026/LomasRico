@@ -423,10 +423,6 @@ export class KitchenService {
         const time = new Date(ticket.createdAt).toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit', timeZone });
         const date = new Date(ticket.createdAt).toLocaleDateString('es-CL', { timeZone });
 
-        // #region agent log
-        fetch('http://127.0.0.1:7828/ingest/0cf486ac-6acc-4365-b51d-aafc32d937ed',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'88a466'},body:JSON.stringify({sessionId:'88a466',runId:'comanda-print',hypothesisId:'H1-H2',location:'kitchen.service.ts:generatePrintHtml',message:'print html meta',data:{ticketId,kind,channel:channelRaw,guestRaw,guestShown:!guestRedundant,paperMm:58,hasOnloadPrint:false,itemCount:sale.items?.length||0},timestamp:Date.now()})}).catch(()=>{});
-        // #endregion
-
         const cleanLabel = (label?: string) => String(label || '')
             .replace(/elige\s+hasta\s+\d+\s+prote[ií]nas?!?/gi, 'Proteínas')
             .replace(/elige\s+(tu\s+)?prote[ií]na(s)?/gi, 'Proteínas')
@@ -506,14 +502,14 @@ export class KitchenService {
     <meta charset="utf-8">
     <meta name="x-comanda-paper" content="58mm">
     <style>
-        /* BciPagos / térmica estrecha: 58mm (antes 80mm se recortaba: "LO MAS RI") */
+        /* BciPagos / POS-5890F 58mm: área imprimible real ~48mm (antes 58mm se recortaba a la derecha) */
         @page { size: 58mm auto; margin: 0; }
         * { box-sizing: border-box; }
         html, body {
             margin: 0;
             padding: 0;
-            width: 58mm;
-            max-width: 58mm;
+            width: 48mm;
+            max-width: 48mm;
             color: #000;
             background: #fff;
             -webkit-print-color-adjust: exact;
@@ -521,23 +517,23 @@ export class KitchenService {
         }
         body {
             font-family: 'Courier New', Courier, monospace;
-            font-size: 12px;
+            font-size: 11px;
             line-height: 1.3;
-            padding: 2mm 2.5mm 18mm;
+            padding: 2mm 2mm 18mm;
             word-break: break-word;
             overflow-wrap: anywhere;
         }
         .header { text-align: center; border-bottom: 2px solid #000; padding-bottom: 6px; margin-bottom: 6px; }
-        .header h1 { font-size: 15px; margin: 0; letter-spacing: 0.5px; font-weight: 900; }
-        .header .doc { font-size: 11px; margin-top: 3px; text-transform: uppercase; font-weight: 700; }
-        .header .order { font-size: 20px; font-weight: 900; margin: 5px 0 2px; line-height: 1.1; }
-        .header .code { font-size: 13px; font-weight: 900; }
-        .meta { display: flex; justify-content: space-between; gap: 4px; font-size: 11px; font-weight: 700; margin-bottom: 6px; padding-bottom: 5px; border-bottom: 1px solid #000; }
-        .note { margin-top: 6px; padding: 5px 0; border-top: 1px solid #000; border-bottom: 1px solid #000; font-size: 12px; font-weight: 900; word-break: break-word; }
+        .header h1 { font-size: 14px; margin: 0; letter-spacing: 0.5px; font-weight: 900; }
+        .header .doc { font-size: 10px; margin-top: 3px; text-transform: uppercase; font-weight: 700; }
+        .header .order { font-size: 18px; font-weight: 900; margin: 5px 0 2px; line-height: 1.1; }
+        .header .code { font-size: 12px; font-weight: 900; }
+        .meta { display: flex; justify-content: space-between; gap: 4px; font-size: 10px; font-weight: 700; margin-bottom: 6px; padding-bottom: 5px; border-bottom: 1px solid #000; }
+        .note { margin-top: 6px; padding: 5px 0; border-top: 1px solid #000; border-bottom: 1px solid #000; font-size: 11px; font-weight: 900; word-break: break-word; }
         .footer { text-align: center; margin-top: 8px; padding-top: 6px; border-top: 2px solid #000; font-size: 10px; font-weight: 700; }
         .cut-feed { height: 12mm; }
         @media print {
-            html, body { width: 58mm !important; max-width: 58mm !important; }
+            html, body { width: 48mm !important; max-width: 48mm !important; }
             body, body * { color: #000 !important; }
         }
     </style>

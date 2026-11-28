@@ -65,7 +65,7 @@ export function groupProductsByWebSection<T extends { category?: string | null; 
 }
 
 export function displayCategoryName(category?: string | null) {
-    if (/bebida/i.test(category || '')) return 'Bebestibles';
+    if (/^bebidas$/i.test((category || '').trim())) return 'Bebestibles';
     return category || '';
 }
 
@@ -165,15 +165,126 @@ export function hidesListPrice(modifiers?: { priceIsFinal?: boolean | null }[] |
     return (modifiers || []).some((group) => group?.priceIsFinal === true);
 }
 
-/** Precio que ve el cliente. En un pack es el total; en el resto sigue siendo el recargo. */
-export function formatOptionPrice(basePrice: number, adjustment: number, priceIsFinal?: boolean | null) {
+/** Precio que ve el cliente. Si `replacesBasePrice` (`priceIsFinal`), la opción es el precio total y no suma al base. */
+export function formatOptionPrice(
+    basePrice: number,
+    adjustment: number | null | undefined,
+    showsFinalPrice?: boolean | null,
+    replacesBasePrice?: boolean | null,
+) {
     const extra = Number(adjustment || 0);
-    if (priceIsFinal) {
+    if (replacesBasePrice) {
+        const total = extra > 0 ? extra : Number(basePrice || 0);
+        return `$${total.toLocaleString('es-CL')}`;
+    }
+    if (showsFinalPrice) {
         return `$${(Number(basePrice || 0) + extra).toLocaleString('es-CL')}`;
     }
     if (!extra) return null;
     const sign = extra > 0 ? '+' : '';
     return `${sign}$${extra.toLocaleString('es-CL')}`;
+}
+
+export function computeDishUnitPrice(
+    basePrice: number,
+    selectedGroups: {
+        priceIsFinal?: boolean | null;
+        options: { priceAdjustment?: number | null; price?: number | null }[];
+    }[],
+) {
+    let effectiveBase = Math.max(0, Number(basePrice) || 0);
+    let extras = 0;
+    let appliedFinal = false;
+
+    for (const group of selectedGroups) {
+        const groupSum = (group.options || []).reduce(
+            (sum, opt) => sum + Math.max(0, Number(opt?.priceAdjustment ?? opt?.price ?? 0) || 0),
+            0,
+        );
+        if (group.priceIsFinal === true && !appliedFinal && groupSum > 0) {
+            effectiveBase = groupSum;
+            appliedFinal = true;
+        } else {
+            extras += groupSum;
+        }
+    }
+    return effectiveBase + extras;
+}
+
+export function productDisplayPrice(product: {
+    price?: number | string | null;
+    modifiers?: {
+        role?: string | null;
+        groupName?: string;
+        displayName?: string;
+        name?: string;
+        isRequired?: boolean;
+        minSelections?: number;
+        priceIsFinal?: boolean | null;
+        options?: { priceAdjustment?: number | null; available?: boolean }[];
+    }[] | null;
+}): { price: number; isStartingFrom: boolean } {
+    const base = Math.max(0, Number(product?.price || 0) || 0);
+    const groups = product?.modifiers || [];
+    const sizeGroup = findSizeModifierGroup(groups);
+    const finalGroup = groups.find((g) => g?.priceIsFinal === true) || null;
+    const requiredPricedGroup = base === 0
+        ? groups.find((g) =>
+            (g?.isRequired || (Number(g?.minSelections) || 0) > 0)
+            && (g?.options || []).some((o) => Number(o?.priceAdjustment || 0) > 0),
+        ) || null
+        : null;
+
+    const targetGroup = sizeGroup || finalGroup || requiredPricedGroup;
+    if (!targetGroup || !(targetGroup.options || []).length) {
+        return { price: base, isStartingFrom: false };
+    }
+
+    const available = targetGroup.options!.filter((o) => o?.available !== false);
+    const opts = available.length > 0 ? available : targetGroup.options!;
+    const optionTotals = opts
+        .map((o) => {
+            const adj = Math.max(0, Number(o?.priceAdjustment || 0) || 0);
+            if (targetGroup.priceIsFinal === true) return adj > 0 ? adj : base;
+            return base + adj;
+        })
+        .filter((v) => v > 0);
+
+    if (optionTotals.length === 0) {
+        return { price: base, isStartingFrom: false };
+    }
+
+    const min = Math.min(...optionTotals);
+    const max = Math.max(...optionTotals);
+    return { price: min, isStartingFrom: max > min };
+}
+
+export function optionShowsFinalPrice(group?: {
+    priceIsFinal?: boolean | null;
+    role?: string | null;
+    groupName?: string;
+    displayName?: string;
+    name?: string;
+} | null) {
+    if (!group) return false;
+    if (group.priceIsFinal === true) return true;
+    const label = group.groupName || group.name;
+    const role = resolveModifierRole(label, group.displayName, group.role);
+    return role === 'SIZE' || role === 'PORTION';
+}
+
+export function isSingleFormatGroup(group?: {
+    priceIsFinal?: boolean | null;
+    role?: string | null;
+    groupName?: string;
+    displayName?: string;
+    name?: string;
+} | null) {
+    if (!group) return false;
+    if (group.priceIsFinal === true) return true;
+    const label = group.groupName || group.name;
+    const role = resolveModifierRole(label, group.displayName, group.role);
+    return role === 'SIZE' || role === 'PORTION';
 }
 
 export function packLineLabel(productName: string, optionName: string, quantity: number) {
@@ -375,11 +486,24 @@ export function filterModifiersForChannel<T extends {
     showOnSalon?: boolean;
     groupName?: string;
     displayName?: string;
+    name?: string;
+    priceIsFinal?: boolean | null;
+    type?: string;
+    minSelections?: number;
+    maxSelections?: number;
     sortOrder?: number;
 }>(groups: T[] | null | undefined, channel: ModifierChannel): T[] {
     return (groups || [])
         .filter((group) => modifierVisibleOnChannel(group, channel))
-        .sort((a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0));
+        .sort((a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0))
+        .map((group) => isSingleFormatGroup(group)
+            ? {
+                ...group,
+                type: 'SINGLE_SELECT',
+                minSelections: Math.min(1, Number(group.minSelections) || 0),
+                maxSelections: 1,
+            }
+            : group);
 }
 
 export function filterSuggestionsForChannel<T extends {

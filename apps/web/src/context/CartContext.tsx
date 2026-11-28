@@ -2,6 +2,7 @@
 
 import React, { createContext, useContext, useEffect, useState, ReactNode } from 'react';
 import { CartItem } from '../types';
+import { trackMeta } from '../lib/metaPixel';
 
 export const CART_STORAGE = 'lr_cart';
 const CART_TTL_MS = 6 * 60 * 60_000;
@@ -44,6 +45,15 @@ export const CartProvider = ({ children }: { children: ReactNode }) => {
     const addToCart = (newItem: Omit<CartItem, 'tempId'>) => {
         const tempId = Math.random().toString(36).substring(7);
         setItems(prev => [...prev, { ...newItem, tempId }]);
+        const quantity = Math.max(1, Number(newItem.quantity) || 1);
+        trackMeta('AddToCart', {
+            content_ids: [newItem.productId],
+            content_name: newItem.name,
+            content_type: 'product',
+            currency: 'CLP',
+            value: Math.round(Number(newItem.price) * quantity),
+            contents: [{ id: newItem.productId, quantity, item_price: Number(newItem.price) }],
+        });
     };
 
     const removeFromCart = (tempId: string) => {

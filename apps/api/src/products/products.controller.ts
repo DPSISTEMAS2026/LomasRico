@@ -2,6 +2,7 @@ import { Controller, Get, Post, Patch, Delete, Body, Param, Query, UseGuards } f
 import { ProductsService } from './products.service';
 import { CreateProductDto } from './dto/create-product.dto';
 import { UpdateProductDto } from './dto/update-product.dto';
+import { RenameCategoryDto } from './dto/rename-category.dto';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { MANAGER_ROLES, Public, STAFF_ROLES } from '../auth/access';
 import { Roles } from '../auth/roles.decorator';
@@ -41,6 +42,13 @@ export class ProductsController {
     @Post()
     create(@Body() data: CreateProductDto) {
         return this.productsService.create(data);
+    }
+
+    // Solo autenticados — Renombrar categoría en todos los productos (debe ir ANTES de :id)
+    @UseGuards(JwtAuthGuard)
+    @Patch('category/rename')
+    renameCategory(@Body() data: RenameCategoryDto) {
+        return this.productsService.renameCategory(data.oldCategory, data.newCategory);
     }
 
     // Solo autenticados — Editar producto

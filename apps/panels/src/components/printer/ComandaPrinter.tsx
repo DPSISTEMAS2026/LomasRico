@@ -33,14 +33,14 @@ export const ComandaPrinter = forwardRef<HTMLDivElement, ComandaProps>(({
         <div
             ref={ref}
             style={{
-                width: '58mm',
-                maxWidth: '58mm',
+                width: '48mm',
+                maxWidth: '48mm',
                 color: '#000',
                 background: '#fff',
                 fontFamily: '"Courier New", Courier, monospace',
-                fontSize: '12px',
+                fontSize: '11px',
                 lineHeight: 1.3,
-                padding: '2mm 2.5mm 18mm',
+                padding: '2mm 2mm 18mm',
                 boxSizing: 'border-box',
                 wordBreak: 'break-word',
                 overflowWrap: 'anywhere',
@@ -49,16 +49,16 @@ export const ComandaPrinter = forwardRef<HTMLDivElement, ComandaProps>(({
             <style>{`
                 @page { size: 58mm auto; margin: 0; }
                 @media print {
-                    html, body { margin: 0 !important; width: 58mm !important; max-width: 58mm !important; }
+                    html, body { margin: 0 !important; padding: 0 !important; width: 48mm !important; max-width: 48mm !important; }
                 }
             `}</style>
 
             <div style={{ textAlign: 'center', borderBottom: '2px solid #000', paddingBottom: 6, marginBottom: 6 }}>
-                <div style={{ fontSize: 15, fontWeight: 900, letterSpacing: 0.5 }}>LO MAS RICO</div>
-                <div style={{ fontSize: 11, fontWeight: 700, marginTop: 2 }}>
+                <div style={{ fontSize: 14, fontWeight: 900, letterSpacing: 0.5 }}>LO MAS RICO</div>
+                <div style={{ fontSize: 10, fontWeight: 700, marginTop: 2 }}>
                     {isAccount ? 'CUENTA / PRE-CUENTA' : 'COMANDA COCINA'}
                 </div>
-                <div style={{ fontSize: 20, fontWeight: 900, marginTop: 5, lineHeight: 1.1 }}>
+                <div style={{ fontSize: 18, fontWeight: 900, marginTop: 5, lineHeight: 1.1 }}>
                     {channelLabel}
                 </div>
                 {!guestRedundant && guest && (

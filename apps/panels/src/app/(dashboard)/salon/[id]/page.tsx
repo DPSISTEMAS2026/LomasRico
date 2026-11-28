@@ -17,7 +17,7 @@ import { useAuth } from '../../../../context/AuthContext';
 import { ApprovalModal, type Approval } from '../../../../components/common/ApprovalModal';
 import { isTerminalPayMethod, type PosPaymentMethod, type TerminalPayMethod } from '../../../../components/pos/PaymentMethodPicker';
 import { TerminalChargeModal } from '../../../../components/pos/TerminalChargeModal';
-import { filterModifiersForChannel, hidesListPrice, normalizeDrinkModifiers, saleLineTitle } from '@lomasrico/shared-types';
+import { filterModifiersForChannel, normalizeDrinkModifiers, productDisplayPrice, saleLineTitle } from '@lomasrico/shared-types';
 
 const CATEGORY_META: Record<string, { name: string; Icon: typeof Fish }> = {
     PROMOS: { name: 'Promos', Icon: Gift },
@@ -682,20 +682,25 @@ export default function SalonTablePage() {
                             <p className="text-[10px] font-bold text-slate-800">{cat.count} platos</p>
                         </div>
                     </button>
-                )) : filtered.map((product) => (
-                    <button
-                        key={product.id}
-                        type="button"
-                        onClick={() => onProduct(product)}
-                        disabled={busy || !guestId}
-                        className="bg-white rounded-2xl p-3 text-left border border-slate-100 active:scale-95 disabled:opacity-50"
-                    >
-                        <p className="font-black uppercase italic text-xs truncate">{product.name}</p>
-                        {!hidesListPrice(product.modifiers) && (
-                            <p className="text-orange-500 font-black text-sm">${Number(product.price).toLocaleString('es-CL')}</p>
-                        )}
-                    </button>
-                ))}
+                )) : filtered.map((product) => {
+                    const { price: displayPrice, isStartingFrom } = productDisplayPrice(product);
+                    return (
+                        <button
+                            key={product.id}
+                            type="button"
+                            onClick={() => onProduct(product)}
+                            disabled={busy || !guestId}
+                            className="bg-white rounded-2xl p-3 text-left border border-slate-100 active:scale-95 disabled:opacity-50"
+                        >
+                            <p className="font-black uppercase italic text-xs truncate">{product.name}</p>
+                            {displayPrice > 0 && (
+                                <p className="text-orange-500 font-black text-sm">
+                                    {isStartingFrom ? 'Desde ' : ''}${displayPrice.toLocaleString('es-CL')}
+                                </p>
+                            )}
+                        </button>
+                    );
+                })}
             </div>
 
             <div className="shrink-0 border-t border-slate-100 bg-white">

@@ -7,6 +7,7 @@ import Link from 'next/link';
 import { CART_STORAGE, useCart } from '../../../context/CartContext';
 import { useAuth } from '../../../context/AuthContext';
 import { API_URL } from '../../../services/api';
+import { consumePurchase, trackMeta } from '../../../lib/metaPixel';
 
 function SuccessContent() {
     const searchParams = useSearchParams();
@@ -38,9 +39,6 @@ function SuccessContent() {
             searchParams.forEach((value, key) => {
                 if (key.startsWith('x_')) body[key] = value;
             });
-            // #region agent log
-            fetch('http://127.0.0.1:7828/ingest/0cf486ac-6acc-4365-b51d-aafc32d937ed',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'88a466'},body:JSON.stringify({sessionId:'88a466',runId:'web-orders',hypothesisId:'E',location:'checkout/success:tuuComplete',message:'forwarding TUU return to API',data:{ref:body.x_reference,result:body.x_result,amount:body.x_amount},timestamp:Date.now()})}).catch(()=>{});
-            // #endregion
             fetch(`${API_URL}/payments/tuu/complete`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -56,6 +54,20 @@ function SuccessContent() {
                 .finally(() => setConfirming(false));
         } else {
             setConfirming(false);
+        }
+
+        if (status === 'approved') {
+            const stored = consumePurchase(orderId);
+            const tuuRef = searchParams.get('x_reference');
+            const fromTuu = Number(searchParams.get('x_amount'));
+            const value = Number.isFinite(fromTuu) && fromTuu > 0 ? fromTuu : Number(stored?.value);
+            if (Number.isFinite(value) && value > 0) {
+                trackMeta('Purchase', {
+                    currency: 'CLP',
+                    value,
+                    ...(stored?.contents?.length ? { contents: stored.contents, content_type: 'product' } : {}),
+                }, orderId || paymentId || tuuRef || stored?.orderId || 'purchase');
+            }
         }
     }, []);
 

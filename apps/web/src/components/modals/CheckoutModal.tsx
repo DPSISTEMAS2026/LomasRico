@@ -12,6 +12,7 @@ import AddressAutocomplete from '../common/AddressAutocomplete';
 import { initMercadoPago, Wallet } from '@mercadopago/sdk-react';
 import { cleanModifierLabel, CLOUDINARY_THUMB, cloudinaryTransform, LOCATION, packChoiceFromModifiers, saleLineTitle } from '@lomasrico/shared-types';
 import { quietError } from '../../lib/quietLog';
+import { rememberPurchase, trackMeta } from '../../lib/metaPixel';
 
 const INSTAGRAM_URL = 'https://www.instagram.com/cevichelomasrico/';
 const INSTAGRAM_HANDLE = '@cevichelomasrico';
@@ -63,13 +64,22 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
     const closedByOwner = closed && store && !store.ordersEnabled;
 
     useEffect(() => {
+        if (!isOpen || dineIn || items.length === 0) return;
+        const shipping = deliveryType === 'delivery' ? Number(shippingQuote?.cost) || 0 : 0;
+        trackMeta('InitiateCheckout', {
+            currency: 'CLP',
+            value: Math.round(total + shipping),
+            num_items: items.reduce((sum, item) => sum + (Number(item.quantity) || 1), 0),
+            content_ids: items.map((item) => item.productId),
+            content_type: 'product',
+        });
+    }, [isOpen]);
+
+    useEffect(() => {
         if (isOpen && !dineIn) {
             getStoreStatus().then((s) => {
                 if (!s) return;
                 const isClosed = !s.open || !s.ordersEnabled;
-                // #region agent log
-                fetch('http://127.0.0.1:7828/ingest/0cf486ac-6acc-4365-b51d-aafc32d937ed',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'88a466'},body:JSON.stringify({sessionId:'88a466',runId:'closed-popup',hypothesisId:'P1',location:'CheckoutModal.tsx:storeStatus',message:'store closed popup decision',data:{store:s,isClosed,showPopup:isClosed},timestamp:Date.now()})}).catch(()=>{});
-                // #endregion
                 setStore(s);
                 if (s.deliveryEnabled === false) {
                     deliveryTypeRef.current = 'pickup';
@@ -346,6 +356,16 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
             const preferenceId = pref.preferenceId || pref.id;
             const initPoint = typeof pref.initPoint === 'string' ? pref.initPoint : '';
             try { sessionStorage.setItem('lr_pending_web_order', sale.id); } catch { /* navegador privado */ }
+            const shipping = deliveryType === 'delivery' ? Number(shippingQuote?.cost) || 0 : 0;
+            rememberPurchase({
+                orderId: sale.id,
+                value: Math.round(total + shipping),
+                contents: items.map((item) => ({
+                    id: item.productId,
+                    quantity: Math.max(1, Number(item.quantity) || 1),
+                    item_price: Number(item.price) || 0,
+                })),
+            });
             if (USES_MERCADO_PAGO && MP_PUBLIC_KEY && preferenceId) {
                 setPreferenceId(preferenceId);
             } else if (initPoint) {

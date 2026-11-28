@@ -21,16 +21,22 @@ function selectedOptionIds(modifiers: any): string[] {
     return ids;
 }
 
+export interface ItemModifierPricing {
+    extras: number;
+    finalPriceOverride: number | null;
+}
+
 /**
- * Valida las opciones elegidas contra la base y devuelve la suma de extras de cada ítem.
+ * Valida las opciones elegidas contra la base y devuelve el precio final override (si un grupo
+ * marca `priceIsFinal`) más la suma de extras de cada ítem.
  * Precio y nombres vienen de la base: lo que manda el cliente puede venir desactualizado o manipulado.
  * Reescribe `dynamicSelections` del ítem con los nombres reales para que cocina vea lo que se cobró.
  */
-export async function modifierExtrasByItem(prisma: PrismaService, items: any[]): Promise<number[]> {
+export async function modifierPricingByItem(prisma: PrismaService, items: any[]): Promise<ItemModifierPricing[]> {
     const rows = items || [];
     const perItem = rows.map((item) => selectedOptionIds(item?.modifiers));
     const all = [...new Set(perItem.flat())];
-    if (!all.length) return rows.map(() => 0);
+    if (!all.length) return rows.map(() => ({ extras: 0, finalPriceOverride: null }));
 
     const options = await prisma.modifierOption.findMany({
         where: { id: { in: all } },
@@ -54,7 +60,10 @@ export async function modifierExtrasByItem(prisma: PrismaService, items: any[]):
     return rows.map((item, index) => {
         const productId: string | undefined = item?.sellingProductId;
         const countByGroup = new Map<string, Set<string>>();
+        let finalPriceOverride: number | null = null;
+        let finalGroupId: string | null = null;
         let extras = 0;
+
         for (const id of new Set(perItem[index])) {
             const opt = optionById.get(id);
             if (!opt || !opt.isActive) {
@@ -66,7 +75,14 @@ export async function modifierExtrasByItem(prisma: PrismaService, items: any[]):
             const set = countByGroup.get(opt.modifierGroupId) || new Set<string>();
             set.add(id);
             countByGroup.set(opt.modifierGroupId, set);
-            extras += Math.max(0, Number(opt.priceAdjustment) || 0);
+
+            const adj = Math.max(0, Number(opt.priceAdjustment) || 0);
+            if (opt.modifierGroup.priceIsFinal === true && adj > 0 && (finalGroupId === null || finalGroupId === opt.modifierGroupId)) {
+                finalGroupId = opt.modifierGroupId;
+                finalPriceOverride = (finalPriceOverride ?? 0) + adj;
+            } else {
+                extras += adj;
+            }
         }
 
         for (const [groupId, ids] of countByGroup) {
@@ -97,6 +113,11 @@ export async function modifierExtrasByItem(prisma: PrismaService, items: any[]):
                 };
             });
         }
-        return extras;
+        return { extras, finalPriceOverride };
     });
+}
+
+export async function modifierExtrasByItem(prisma: PrismaService, items: any[]): Promise<number[]> {
+    const pricing = await modifierPricingByItem(prisma, items);
+    return pricing.map((p) => (p.finalPriceOverride ?? 0) + p.extras);
 }

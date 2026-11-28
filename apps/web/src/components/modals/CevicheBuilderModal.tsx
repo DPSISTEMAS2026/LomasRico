@@ -5,17 +5,22 @@ import { X, Check, ChefHat, Minus, ShoppingBag, Plus, ChevronRight, ChevronLeft,
 import { Product, ModifierGroup, ModifierOption } from '../../types';
 import { useCart } from '../../context/CartContext';
 import { useTableSession } from '../../context/TableSessionContext';
-import { canEnlargeBySize, channelOffersSizeUpgrade, cleanModifierLabel, filterModifiersForChannel, findSizeModifierGroup, formatOptionPrice, isSuggestionRole, nextSizeUpgrade, normalizeDrinkModifiers, packLineLabel, resolveModifierRole } from '@lomasrico/shared-types';
+import { canEnlargeBySize, channelOffersSizeUpgrade, cleanModifierLabel, computeDishUnitPrice, filterModifiersForChannel, findSizeModifierGroup, formatOptionPrice, isSuggestionRole, nextSizeUpgrade, normalizeDrinkModifiers, optionShowsFinalPrice, packLineLabel, resolveModifierRole } from '@lomasrico/shared-types';
 
-/** MULTI con cupo ≥2: se puede repetir opción (+/−). Proteínas reales no: son sabores distintos. */
+/** MULTI con cupo ≥2: se puede repetir opción (+/−). Proteínas y formatos/porciones no. */
 function allowsOptionQuantities(group: {
     type?: string;
     maxSelections?: number;
     groupName?: string;
     displayName?: string;
+    role?: string | null;
+    priceIsFinal?: boolean | null;
 }) {
     if (group.type !== 'MULTI_SELECT') return false;
     if (Number(group.maxSelections) < 2) return false;
+    if (group.priceIsFinal) return false;
+    const role = resolveModifierRole(group.groupName, group.displayName, group.role);
+    if (role === 'PROTEIN' || role === 'PORTION' || role === 'SIZE') return false;
     const label = `${group.groupName || ''} ${group.displayName || ''}`.toLowerCase();
     if (/prote[ií]n/.test(label)) return false;
     return true;
@@ -183,18 +188,18 @@ export const CevicheBuilderModal = ({
     const basePrice = Number(product.price);
 
     // Price Calculation
-    const dynamicModifiersTotal = hasDynamicModifiers 
-        ? [...(product.modifiers || [])].reduce((groupSum, group) => {
-            const selectedIds = selections[group.groupId] || [];
-            const groupModifierPrice = selectedIds.reduce((optSum, optId) => {
-                const opt = group.options.find(o => o.id === optId);
-                return optSum + Number(opt?.priceAdjustment || 0);
-            }, 0);
-            return groupSum + groupModifierPrice;
-        }, 0)
-        : 0;
-
-    const finalPrice = basePrice + dynamicModifiersTotal;
+    const finalPrice = hasDynamicModifiers
+        ? computeDishUnitPrice(
+            basePrice,
+            (product.modifiers || []).map((group) => ({
+                priceIsFinal: group.priceIsFinal,
+                options: (selections[group.groupId] || [])
+                    .map((optId) => group.options.find((o) => o.id === optId))
+                    .filter((o): o is ModifierOption => !!o),
+            })),
+        )
+        : basePrice;
+    const dynamicModifiersTotal = finalPrice - basePrice;
     const packOption = modifiers.reduce<{ name: string } | null>((found, group) => {
         if (found || !group.priceIsFinal) return found;
         const id = (selections[group.groupId] || [])[0];
@@ -298,8 +303,12 @@ export const CevicheBuilderModal = ({
             : [];
 
         const repeated = collapseSingleRepeat(dynamicSelections);
-        const unitExtras = dynamicSelections.reduce((sum, g) => sum + (g.selectedOptions || []).reduce((s, o) => s + Number(o.price || 0), 0), 0);
-        const unitPrice = repeated > 1 ? basePrice + unitExtras : finalPrice;
+        const unitPrice = repeated > 1
+            ? computeDishUnitPrice(
+                basePrice,
+                dynamicSelections.map((g) => ({ priceIsFinal: g.priceIsFinal, options: g.selectedOptions })),
+            )
+            : finalPrice;
         const lineQty = Math.max(quantity, repeated);
 
         const itemData = {
@@ -419,8 +428,10 @@ export const CevicheBuilderModal = ({
                                         <div className="flex items-center gap-2 mt-1">
                                             <Info size={12} className="text-orange-400" />
                                             <p className="text-slate-900 font-bold uppercase text-[9px] tracking-[0.2em] italic">
-                                                {currentModifier.type === 'SINGLE_SELECT' 
-                                                    ? 'Elige 1 de la lista' 
+                                                {currentModifier.type === 'SINGLE_SELECT'
+                                                    ? (currentModifier.minSelections || 0) > 0
+                                                        ? 'Elige 1 de la lista'
+                                                        : 'Opcional · toca de nuevo para quitar' 
                                                     : allowsOptionQuantities(currentModifier)
                                                         ? `Cupos ${(selections[currentModifier.groupId] || []).length}/${currentModifier.maxSelections}${currentModifier.minSelections > 0 ? ` · mínimo ${currentModifier.minSelections}` : ''} · puedes repetir`
                                                         : currentModifier.minSelections > 0 
@@ -491,12 +502,12 @@ export const CevicheBuilderModal = ({
                                                                         Sin stock
                                                                     </span>
                                                                 )}
-                                                                {formatOptionPrice(basePrice, option.priceAdjustment, currentModifier.priceIsFinal) && (
+                                                                {formatOptionPrice(basePrice, option.priceAdjustment, optionShowsFinalPrice(currentModifier), currentModifier.priceIsFinal) && (
                                                                     <span className={`text-[10px] font-black px-2 py-1 rounded-lg shrink-0 ${
                                                                         isUnavailable ? 'bg-slate-100 text-slate-300' :
                                                                         isSelected ? 'bg-white/10 text-orange-400' : 'bg-orange-50 text-orange-500'
                                                                     }`}>
-                                                                        {formatOptionPrice(basePrice, option.priceAdjustment, currentModifier.priceIsFinal)}
+                                                                        {formatOptionPrice(basePrice, option.priceAdjustment, optionShowsFinalPrice(currentModifier), currentModifier.priceIsFinal)}
                                                                     </span>
                                                                 )}
                                                             </div>
@@ -574,12 +585,12 @@ export const CevicheBuilderModal = ({
                                                                 </span>
                                                             )}
                                                         </div>
-                                                        {formatOptionPrice(basePrice, option.priceAdjustment, currentModifier.priceIsFinal) && (
+                                                        {formatOptionPrice(basePrice, option.priceAdjustment, optionShowsFinalPrice(currentModifier), currentModifier.priceIsFinal) && (
                                                             <span className={`text-[10px] font-black px-2 py-1 rounded-lg ${
                                                                 isUnavailable ? 'bg-slate-100 text-slate-300' :
                                                                 isSelected ? 'bg-white/10 text-orange-400' : 'bg-orange-50 text-orange-500'
                                                             }`}>
-                                                                {formatOptionPrice(basePrice, option.priceAdjustment, currentModifier.priceIsFinal)}
+                                                                {formatOptionPrice(basePrice, option.priceAdjustment, optionShowsFinalPrice(currentModifier), currentModifier.priceIsFinal)}
                                                             </span>
                                                         )}
                                                     </button>
@@ -633,14 +644,14 @@ export const CevicheBuilderModal = ({
                                                             return (
                                                                 <span key={optId} className="bg-white px-3 py-1 rounded-full text-xs font-bold text-slate-900 shadow-sm border border-slate-100">
                                                                     {opt?.name}{qty > 1 ? ` ×${qty}` : ''}
-                                                                    {opt && !group.priceIsFinal && opt.priceAdjustment !== 0 && (
+                                                                    {opt && !optionShowsFinalPrice(group) && opt.priceAdjustment !== 0 && (
                                                                         <span className="ml-1 text-orange-500 text-[10px]">
                                                                             +${Number(opt.priceAdjustment * qty).toLocaleString('es-CL')}
                                                                         </span>
                                                                     )}
-                                                                    {opt && group.priceIsFinal && (
+                                                                    {opt && optionShowsFinalPrice(group) && (
                                                                         <span className="ml-1 text-orange-500 text-[10px]">
-                                                                            {formatOptionPrice(basePrice, opt.priceAdjustment, true)}
+                                                                            {formatOptionPrice(basePrice, opt.priceAdjustment, true, group.priceIsFinal)}
                                                                         </span>
                                                                     )}
                                                                 </span>
@@ -672,7 +683,7 @@ export const CevicheBuilderModal = ({
                                                             Agrandar a {upgrade.next.name}
                                                         </span>
                                                         <span className="text-xs font-black text-orange-600">
-                                                            +${upgrade.extra.toLocaleString('es-CL')}
+                                                            {formatOptionPrice(basePrice, upgrade.next.priceAdjustment, true, formatoGroup.priceIsFinal)}
                                                         </span>
                                                     </button>
                                                 )}
@@ -724,9 +735,9 @@ export const CevicheBuilderModal = ({
                                                                     {group.displayName}
                                                                 </span>
                                                             </div>
-                                                            {formatOptionPrice(basePrice, opt.priceAdjustment, group.priceIsFinal) && (
+                                                            {formatOptionPrice(basePrice, opt.priceAdjustment, optionShowsFinalPrice(group), group.priceIsFinal) && (
                                                                 <span className="text-[10px] font-black text-orange-500">
-                                                                    {formatOptionPrice(basePrice, opt.priceAdjustment, group.priceIsFinal)}
+                                                                    {formatOptionPrice(basePrice, opt.priceAdjustment, optionShowsFinalPrice(group), group.priceIsFinal)}
                                                                 </span>
                                                             )}
                                                         </button>

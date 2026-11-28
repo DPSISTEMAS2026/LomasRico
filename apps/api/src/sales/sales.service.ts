@@ -9,7 +9,7 @@ import { ShippingService } from '../shipping/shipping.service';
 import { AvailabilityService } from '../availability/availability.service';
 import { CreateSaleDto } from './dto/create-sale.dto';
 import { ValidateSaleItemDto } from './dto/validate-item.dto';
-import { modifierExtrasByItem, validQuantity } from '../common/modifier-pricing';
+import { modifierPricingByItem, validQuantity } from '../common/modifier-pricing';
 import { TuuTerminalService, cardTerminalEnabled } from '../payments/tuu-terminal.service';
 import { findOpenCashierShift } from '../shifts/shift-routing';
 
@@ -186,7 +186,7 @@ export class SalesService {
 
         const productMap = new Map(products.map((p: any) => [p.id, p]));
         const variantMap = new Map(variants.map((v: any) => [v.id, v]));
-        const extrasByItem = await modifierExtrasByItem(this.prisma, items);
+        const pricingByItem = await modifierPricingByItem(this.prisma, items);
 
         const totalRequirements = new Map<string, number>();
         const processedItems: any[] = [];
@@ -308,7 +308,8 @@ export class SalesService {
                 totalRequirements.set(bomItem.inventoryItemId, currentReq + qty);
             }
 
-            price += extrasByItem[items.indexOf(itemDto)];
+            const itemPricing = pricingByItem[items.indexOf(itemDto)];
+            price = (itemPricing.finalPriceOverride ?? price) + itemPricing.extras;
 
             processedItems.push({
                 productId,

@@ -124,6 +124,12 @@ export default function CookiesPage() {
                                         <td className="p-4">Sesión</td>
                                     </tr>
                                     <tr className="hover:bg-slate-50/50 transition-colors">
+                                        <td className="p-4 font-bold text-slate-900">_fbp / _fbc</td>
+                                        <td className="p-4">Tercero, Meta (Publicidad)</td>
+                                        <td className="p-4">Miden las visitas y las compras que vienen de anuncios de Meta. Solo se cargan si aceptas las cookies de publicidad.</td>
+                                        <td className="p-4">90 días</td>
+                                    </tr>
+                                    <tr className="hover:bg-slate-50/50 transition-colors">
                                         <td className="p-4 font-bold text-slate-900">lomasrico-cart-state</td>
                                         <td className="p-4">Propia (Esencial)</td>
                                         <td className="p-4">Almacena de forma temporal los productos agregados al carro de compras para no perderlos al recargar.</td>

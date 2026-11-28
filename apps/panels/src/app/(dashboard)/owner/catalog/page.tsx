@@ -66,6 +66,14 @@ export default function CatalogManagementPage() {
     const [sortSections, setSortSections] = useState<{ id: string; name: string }[]>([]);
     const [deletingProductId, setDeletingProductId] = useState<string | null>(null);
     const [deletingCategory, setDeletingCategory] = useState<string | null>(null);
+    const [renamingCategory, setRenamingCategory] = useState<{
+        id: string;
+        displayName: string;
+        count: number;
+        nextName: string;
+        confirming: boolean;
+    } | null>(null);
+    const [savingCategoryRename, setSavingCategoryRename] = useState(false);
     const [showNewCategory, setShowNewCategory] = useState(false);
     const [editorTab, setEditorTab] = useState<'config' | 'media' | 'modifiers'>('config');
 
@@ -415,6 +423,47 @@ export default function CatalogManagementPage() {
         }
     };
 
+    const openRenameCategoryModal = (cat: { id: string; name: string; count: number }) => {
+        setRenamingCategory({
+            id: cat.id,
+            displayName: cat.name,
+            count: cat.count,
+            nextName: cat.name.toUpperCase(),
+            confirming: false,
+        });
+    };
+
+    const handleConfirmRenameCategory = async () => {
+        if (!renamingCategory) return;
+        const normalized = renamingCategory.nextName.trim().toUpperCase();
+        if (!normalized || normalized === renamingCategory.id) return;
+
+        setSavingCategoryRename(true);
+        try {
+            const res = await authFetch(`${API_URL}/products/category/rename`, {
+                method: 'PATCH',
+                body: JSON.stringify({
+                    oldCategory: renamingCategory.id,
+                    newCategory: normalized,
+                }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                alert(data.message || 'No se pudo renombrar la categoría.');
+                return;
+            }
+            if (selectedCategory === renamingCategory.id) {
+                setSelectedCategory(data.newCategory || normalized);
+            }
+            setRenamingCategory(null);
+            await loadData();
+        } catch {
+            alert('Error de conexión al renombrar la categoría.');
+        } finally {
+            setSavingCategoryRename(false);
+        }
+    };
+
     const openSortModal = () => {
         const active = products.filter((p) => p.isActive).sort((a: any, b: any) => {
             const ao = Number(a.sortOrder ?? 0);
@@ -583,15 +632,26 @@ export default function CatalogManagementPage() {
                                     <p className="font-black uppercase italic tracking-tighter text-slate-900 text-sm leading-tight">{cat.name}</p>
                                     <p className="text-[10px] font-black text-slate-800 mt-1">{cat.count} productos</p>
                                 </button>
-                                <button
-                                    type="button"
-                                    disabled={deletingCategory === cat.id}
-                                    onClick={() => void handleDeleteCategory(cat.id)}
-                                    className="shrink-0 w-8 h-8 rounded-lg flex items-center justify-center text-slate-600 hover:text-red-500 hover:bg-red-50"
-                                    title="Eliminar categoría"
-                                >
-                                    {deletingCategory === cat.id ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
-                                </button>
+                                <div className="flex items-center gap-1 shrink-0">
+                                    <button
+                                        type="button"
+                                        disabled={deletingCategory === cat.id}
+                                        onClick={() => openRenameCategoryModal(cat)}
+                                        className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-600 hover:text-orange-500 hover:bg-orange-50"
+                                        title="Editar categoría"
+                                    >
+                                        <Pencil size={14} />
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={deletingCategory === cat.id}
+                                        onClick={() => void handleDeleteCategory(cat.id)}
+                                        className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-600 hover:text-red-500 hover:bg-red-50"
+                                        title="Eliminar categoría"
+                                    >
+                                        {deletingCategory === cat.id ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
+                                    </button>
+                                </div>
                             </div>
                         ))}
                     </div>
@@ -1127,6 +1187,132 @@ export default function CatalogManagementPage() {
                     </div>
                 </div>
             )}
+
+            {renamingCategory && (() => {
+                const normalizedNext = renamingCategory.nextName.trim().toUpperCase();
+                const isUnchanged = !normalizedNext || normalizedNext === renamingCategory.id;
+                const willMerge = !!normalizedNext && CATEGORIES.some((c) => c.id === normalizedNext && c.id !== renamingCategory.id);
+                return (
+                    <div className="fixed inset-0 z-[100] flex items-center justify-center p-3 overflow-hidden">
+                        <div
+                            className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm"
+                            onClick={() => !savingCategoryRename && setRenamingCategory(null)}
+                        />
+                        <div className="relative w-full max-w-md bg-white rounded-[2rem] shadow-2xl overflow-hidden animate-in zoom-in-95 duration-200">
+                            <div className="p-6 border-b border-slate-100 flex items-start justify-between gap-3">
+                                <div className="min-w-0">
+                                    <p className="text-[10px] font-black uppercase tracking-widest text-orange-500 italic">
+                                        {renamingCategory.confirming ? 'Confirmar cambio' : 'Editar categoría'}
+                                    </p>
+                                    <h2 className="text-xl font-black italic tracking-tighter uppercase text-slate-900 mt-0.5 truncate">
+                                        {renamingCategory.displayName}
+                                    </h2>
+                                </div>
+                                <button
+                                    type="button"
+                                    disabled={savingCategoryRename}
+                                    onClick={() => setRenamingCategory(null)}
+                                    className="w-9 h-9 rounded-full border border-slate-100 flex items-center justify-center text-slate-800 hover:bg-slate-50 shrink-0"
+                                >
+                                    <X size={16} />
+                                </button>
+                            </div>
+
+                            {!renamingCategory.confirming ? (
+                                <div className="p-6 space-y-4">
+                                    <label className="block">
+                                        <span className="text-[10px] font-black uppercase text-slate-800 tracking-widest pl-1 mb-2 block italic">
+                                            Nuevo nombre de la categoría
+                                        </span>
+                                        <input
+                                            autoFocus
+                                            value={renamingCategory.nextName}
+                                            onChange={(e) => setRenamingCategory({ ...renamingCategory, nextName: e.target.value.toUpperCase() })}
+                                            onKeyDown={(e) => {
+                                                if (e.key === 'Enter' && !isUnchanged) {
+                                                    setRenamingCategory({ ...renamingCategory, confirming: true });
+                                                }
+                                            }}
+                                            className="w-full p-4 bg-slate-50 border-2 border-slate-100 focus:border-orange-500 rounded-2xl font-black text-slate-900 outline-none transition-all uppercase italic text-sm"
+                                            placeholder="NOMBRE DE LA CATEGORÍA"
+                                        />
+                                    </label>
+
+                                    <p className="text-xs font-bold text-slate-600">
+                                        Se actualizará en todos los lugares (Catálogo, Web, Caja POS, Salón y Modificadores) para los <span className="text-slate-900 font-black">{renamingCategory.count} productos</span> de esta categoría.
+                                    </p>
+
+                                    {willMerge && (
+                                        <div className="flex items-start gap-2.5 p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold">
+                                            <AlertTriangle size={16} className="shrink-0 mt-0.5 text-amber-600" />
+                                            <span>Ya existe una categoría llamada &ldquo;{normalizedNext}&rdquo;. Si continúas, sus productos quedarán juntos en esa categoría.</span>
+                                        </div>
+                                    )}
+
+                                    <div className="flex items-center justify-end gap-2 pt-2">
+                                        <button
+                                            type="button"
+                                            onClick={() => setRenamingCategory(null)}
+                                            className="px-5 py-3 rounded-xl text-slate-800 font-black uppercase text-[10px] tracking-wider hover:bg-slate-50"
+                                        >
+                                            Cancelar
+                                        </button>
+                                        <button
+                                            type="button"
+                                            disabled={isUnchanged}
+                                            onClick={() => setRenamingCategory({ ...renamingCategory, confirming: true })}
+                                            className="px-6 py-3 bg-slate-900 text-white rounded-2xl font-black uppercase text-[10px] tracking-widest hover:bg-orange-600 disabled:opacity-40 transition-colors"
+                                        >
+                                            Continuar
+                                        </button>
+                                    </div>
+                                </div>
+                            ) : (
+                                <div className="p-6 space-y-4">
+                                    <div className="p-4 rounded-2xl bg-slate-50 border border-slate-100 space-y-2">
+                                        <div className="flex items-center justify-between text-xs">
+                                            <span className="font-bold text-slate-500 uppercase">Antes</span>
+                                            <span className="font-black text-slate-900 uppercase italic">{renamingCategory.displayName}</span>
+                                        </div>
+                                        <div className="flex items-center justify-between text-xs">
+                                            <span className="font-bold text-slate-500 uppercase">Ahora</span>
+                                            <span className="font-black text-orange-600 uppercase italic">{normalizedNext}</span>
+                                        </div>
+                                        <div className="flex items-center justify-between text-xs pt-1 border-t border-slate-200/70">
+                                            <span className="font-bold text-slate-500 uppercase">Productos afectados</span>
+                                            <span className="font-black text-slate-900">{renamingCategory.count}</span>
+                                        </div>
+                                    </div>
+
+                                    <p className="text-xs font-bold text-slate-700 leading-relaxed">
+                                        ¿Confirmas modificar esta categoría en todos los lugares? El cambio se aplica de inmediato en la tienda web, caja, salón y paneles.
+                                    </p>
+
+                                    <div className="flex items-center justify-end gap-2 pt-2">
+                                        <button
+                                            type="button"
+                                            disabled={savingCategoryRename}
+                                            onClick={() => setRenamingCategory({ ...renamingCategory, confirming: false })}
+                                            className="px-5 py-3 rounded-xl text-slate-800 font-black uppercase text-[10px] tracking-wider hover:bg-slate-50 disabled:opacity-40"
+                                        >
+                                            Volver
+                                        </button>
+                                        <button
+                                            type="button"
+                                            disabled={savingCategoryRename}
+                                            onClick={() => void handleConfirmRenameCategory()}
+                                            className="px-6 py-3 bg-orange-500 hover:bg-orange-600 text-white rounded-2xl font-black uppercase text-[10px] tracking-widest flex items-center gap-2 disabled:opacity-50 transition-colors"
+                                        >
+                                            {savingCategoryRename ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
+                                            {savingCategoryRename ? 'Guardando...' : 'Confirmar cambio'}
+                                        </button>
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+                    </div>
+                );
+            })()}
 
             {showSortModal && (
                 <div className="fixed inset-0 z-[100] flex items-center justify-center p-3 overflow-hidden overscroll-none touch-none">

@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { Product } from '../../types';
-import { CLOUDINARY_CARD, cloudinaryTransform, hidesListPrice } from '@lomasrico/shared-types';
+import { CLOUDINARY_CARD, cloudinaryTransform, productDisplayPrice } from '@lomasrico/shared-types';
 import { Plus, AlertTriangle } from 'lucide-react';
 
 interface ProductCardProps {
@@ -13,7 +13,7 @@ interface ProductCardProps {
 export const ProductCard = ({ product, onAdd }: ProductCardProps) => {
     // We use the imageUrl from the catalog which now points to the real filename
     const displayImage = cloudinaryTransform(product.imageUrl || '/assets/Logo Restaurante.png', CLOUDINARY_CARD);
-    const hidePrice = hidesListPrice(product.modifiers);
+    const { price: displayPrice, isStartingFrom } = productDisplayPrice(product);
     const isOutOfStock = product.available === false;
     const isLowStock = product.available !== false && product.maxQuantity != null && product.maxQuantity > 0 && product.maxQuantity <= 5;
 
@@ -147,13 +147,15 @@ export const ProductCard = ({ product, onAdd }: ProductCardProps) => {
 
                 <div className="mt-auto pt-6 border-t border-slate-50">
                     <div className="flex flex-col gap-4 items-center">
-                        {!hidePrice && (
+                        {displayPrice > 0 && (
                         <div className="flex flex-col gap-0.5 items-center">
-                            <span className="text-[8px] font-black uppercase tracking-widest text-[#f2642e]">Precio unitario</span>
+                            <span className="text-[8px] font-black uppercase tracking-widest text-[#f2642e]">
+                                {isStartingFrom ? 'Desde' : 'Precio unitario'}
+                            </span>
                             <div className="flex items-baseline gap-0.5 justify-center">
                                 <span className={`text-sm font-black ${isOutOfStock ? 'text-slate-300' : 'text-[#f2642e]'}`}>$</span>
                                 <span className={`text-3xl font-[950] tracking-tighter leading-none ${isOutOfStock ? 'text-slate-300' : 'text-[#f2642e]'}`}>
-                                    {Number(product.price || 0).toLocaleString('es-CL')}
+                                    {displayPrice.toLocaleString('es-CL')}
                                 </span>
                             </div>
                         </div>

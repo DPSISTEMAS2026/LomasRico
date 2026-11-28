@@ -493,6 +493,37 @@ export class ProductsService implements OnModuleInit {
     }
 
     /**
+     * Renombra una categoría en todos los productos asociados e invalida caché.
+     */
+    async renameCategory(oldCategory: string, newCategory: string) {
+        const from = String(oldCategory || '').trim();
+        const to = String(newCategory || '').trim().toUpperCase();
+        if (!from || !to) {
+            throw new BadRequestException('Debes indicar la categoría actual y el nuevo nombre.');
+        }
+
+        const existingCount = await this.prisma.sellingProduct.count({
+            where: { category: from },
+        });
+        if (existingCount === 0) {
+            throw new NotFoundException(`Categoría "${from}" no encontrada.`);
+        }
+
+        if (from === to) {
+            return { success: true, oldCategory: from, newCategory: to, updated: 0 };
+        }
+
+        const result = await this.prisma.sellingProduct.updateMany({
+            where: { category: from },
+            data: { category: to },
+        });
+
+        this.invalidateActiveCache();
+        this.logger.log(`Categoría renombrada: "${from}" → "${to}" (${result.count} productos)`);
+        return { success: true, oldCategory: from, newCategory: to, updated: result.count };
+    }
+
+    /**
      * Elimina permanentemente todos los productos de una categoría.
      */
     async deleteCategory(category: string) {

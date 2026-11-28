@@ -2,7 +2,7 @@ import { BadRequestException, ForbiddenException, Injectable, NotFoundException,
 import { PrismaService } from '../database/prisma.service';
 import { RecipeResolverService } from '../recipe-engineering/recipe-resolver.service';
 import { isInventoryEnforced } from '../config/flags';
-import { modifierExtrasByItem, validQuantity } from '../common/modifier-pricing';
+import { modifierPricingByItem, validQuantity } from '../common/modifier-pricing';
 import { TuuTerminalService, cardTerminalEnabled, isTerminalPaymentMethod } from '../payments/tuu-terminal.service';
 
 const TABLE_COUNT = 5;
@@ -292,13 +292,14 @@ export class TablesService implements OnModuleInit {
         const unavailable = products.find((p) => !p.isActive);
         if (unavailable) throw new BadRequestException(`${unavailable.name} ya no está disponible`);
         const byId = new Map(products.map((p) => [p.id, p]));
-        const extrasByItem = await modifierExtrasByItem(this.prisma, rows);
+        const pricingByItem = await modifierPricingByItem(this.prisma, rows);
         let added = 0;
         const created = [];
         for (const [index, itemDto] of rows.entries()) {
             const product = byId.get(itemDto.sellingProductId);
             if (!product) throw new BadRequestException(`Producto no encontrado: ${itemDto.sellingProductId}`);
-            const price = Number(product.price) + extrasByItem[index];
+            const itemPricing = pricingByItem[index];
+            const price = (itemPricing.finalPriceOverride ?? Number(product.price)) + itemPricing.extras;
             const quantity = validQuantity(itemDto.quantity);
             added += price * quantity;
             created.push({

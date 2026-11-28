@@ -23,6 +23,7 @@ import { AuthProvider } from "../context/AuthContext";
 import { CartProvider } from "../context/CartContext";
 import { TableSessionProvider } from "../context/TableSessionContext";
 import CookieBanner from "../components/common/CookieBanner";
+import MetaPixel from "../components/common/MetaPixel";
 import ComingSoonGate from "../components/common/ComingSoonGate";
 import OverflowLock from "../components/common/OverflowLock";
 
@@ -41,6 +42,7 @@ export default function RootLayout({
                 <ComingSoonGate>
                   {children}
                   <CookieBanner />
+                  <MetaPixel />
                 </ComingSoonGate>
               </OverflowLock>
             </TableSessionProvider>

@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Check, X, Search } from 'lucide-react';
 import { Product, ModifierGroup } from '../../types';
-import { channelOffersSizeUpgrade, cleanModifierLabel, drinkTicketName, filterModifiersForChannel, formatOptionPrice, isDishCoreModifier, normalizeDrinkModifiers } from '@lomasrico/shared-types';
+import { channelOffersSizeUpgrade, cleanModifierLabel, computeDishUnitPrice, drinkTicketName, filterModifiersForChannel, formatOptionPrice, isDishCoreModifier, normalizeDrinkModifiers, optionShowsFinalPrice } from '@lomasrico/shared-types';
 
 function isWaiterCoreGroup(group: ModifierGroup) {
     if (isDishCoreModifier(group.groupName, group.displayName)) return true;
@@ -52,7 +52,13 @@ export function WaiterDishBuilder({ isOpen, product, guestName, onClose, onConfi
     const toggle = (group: ModifierGroup, optionId: string) => {
         setSelections((prev) => {
             const current = prev[group.groupId] || [];
-            if (group.type === 'SINGLE_SELECT') return { ...prev, [group.groupId]: [optionId] };
+            if (group.type === 'SINGLE_SELECT') {
+                if (current.includes(optionId)) {
+                    if ((group.minSelections || 0) > 0) return prev;
+                    return { ...prev, [group.groupId]: [] };
+                }
+                return { ...prev, [group.groupId]: [optionId] };
+            }
             if (current.includes(optionId)) return { ...prev, [group.groupId]: current.filter((id) => id !== optionId) };
             if (current.length >= (group.maxSelections || 99)) return prev;
             return { ...prev, [group.groupId]: [...current, optionId] };
@@ -76,9 +82,9 @@ export function WaiterDishBuilder({ isOpen, product, guestName, onClose, onConfi
             priceIsFinal: group.priceIsFinal === true,
         }));
         const proteinGroup = dynamicSelections.find((g) => /protein/i.test(g.groupName || ''));
-        const extraPrice = dynamicSelections.reduce(
-            (sum, g) => sum + g.selectedOptions.reduce((s, o) => s + Number(o.price || 0), 0),
-            0,
+        const unitPrice = computeDishUnitPrice(
+            Number(product.price),
+            dynamicSelections.map((g) => ({ priceIsFinal: g.priceIsFinal, options: g.selectedOptions })),
         );
         const flavor = dynamicSelections[0]?.selectedOptions.map((o) => o.name).filter(Boolean).join(' · ');
         onConfirm({
@@ -87,7 +93,7 @@ export function WaiterDishBuilder({ isOpen, product, guestName, onClose, onConfi
             name: /bebida|limonad|monster/i.test(`${product.category} ${product.name}`)
                 ? drinkTicketName(product.name, flavor)
                 : product.name,
-            price: Number(product.price) + extraPrice,
+            price: unitPrice,
             quantity: 1,
             modifiers: {
                 selectedProteins: proteinGroup?.selectedOptions.map((o) => o.id) || [],
@@ -156,9 +162,9 @@ export function WaiterDishBuilder({ isOpen, product, guestName, onClose, onConfi
                                                     {selected && <Check size={14} className="text-orange-400 shrink-0" />}
                                                     <span className="text-xs font-black uppercase italic leading-tight">{option.name}</span>
                                                 </span>
-                                                {formatOptionPrice(Number(product.price), option.priceAdjustment, group.priceIsFinal) && (
+                                                {formatOptionPrice(Number(product.price), option.priceAdjustment, optionShowsFinalPrice(group), group.priceIsFinal) && (
                                                     <span className={`block text-[10px] font-bold mt-1 ${selected ? 'text-orange-300' : 'text-orange-500'}`}>
-                                                        {formatOptionPrice(Number(product.price), option.priceAdjustment, group.priceIsFinal)}
+                                                        {formatOptionPrice(Number(product.price), option.priceAdjustment, optionShowsFinalPrice(group), group.priceIsFinal)}
                                                     </span>
                                                 )}
                                             </button>

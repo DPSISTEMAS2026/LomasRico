@@ -26,7 +26,7 @@ import {
 } from 'lucide-react';
 import { useRef } from 'react';
 import { useReactToPrint } from 'react-to-print';
-import { PROTEINS, VEGGIES, filterModifiersForChannel, packChoiceFromModifiers, saleLineTitle } from '@lomasrico/shared-types';
+import { PROTEINS, VEGGIES, filterModifiersForChannel, packChoiceFromModifiers, productDisplayPrice, saleLineTitle } from '@lomasrico/shared-types';
 import type { CashierShift, AppUser, ShiftTransaction } from '@lomasrico/shared-types';
 import { createSale, getShippingQuote, fetchCatalog, API_URL } from '../../../services/api';
 import { authFetch } from '../../../services/authFetch';
@@ -560,7 +560,14 @@ export default function POSPage() {
                                             </span>
                                         )}
                                         <div className="mt-auto flex justify-between items-center">
-                                            <span className={`font-black text-base md:text-xl italic tracking-tighter ${product.available === false ? 'text-slate-300' : 'text-orange-500'}`}>${product.price.toLocaleString('es-CL')}</span>
+                                            {(() => {
+                                                const { price: displayPrice, isStartingFrom } = productDisplayPrice(product);
+                                                return (
+                                                    <span className={`font-black text-base md:text-xl italic tracking-tighter ${product.available === false ? 'text-slate-300' : 'text-orange-500'}`}>
+                                                        {isStartingFrom ? 'Desde ' : ''}${displayPrice.toLocaleString('es-CL')}
+                                                    </span>
+                                                );
+                                            })()}
                                             {product.available === false ? (
                                                 <div className="w-8 h-8 md:w-9 md:h-9 rounded-full bg-red-100 text-red-400 flex items-center justify-center">
                                                     <AlertTriangle size={14} />
