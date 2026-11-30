@@ -6,7 +6,17 @@ const PRISMA_CONNECTION_LIMIT = 3;
 const WRITE_ACTIONS = new Set(['create', 'createMany', 'update', 'updateMany', 'upsert', 'delete', 'deleteMany']);
 const RAW_ACTIONS = new Set(['executeRaw', 'executeRawUnsafe', 'queryRaw', 'queryRawUnsafe']);
 const LIVE_MODELS = new Set(['KitchenTicket', 'Sale', 'SaleItem', 'DiningTable', 'TableGuest']);
-const CATALOG_MODELS = new Set(['SellingProduct', 'ProductVariant', 'ProductModifier', 'ModifierGroup', 'ModifierOption']);
+const CATALOG_MODELS = new Set([
+    'SellingProduct',
+    'ProductVariant',
+    'ProductModifier',
+    'ModifierGroup',
+    'ModifierOption',
+    'InventoryItem',
+    'ConsumptionRule',
+    'ConsumptionRuleItem',
+    'InventoryAlertSettings',
+]);
 
 function rawSqlText(args: any): string {
     const first = Array.isArray(args) ? args[0] : args?.query ?? args;

@@ -3,6 +3,36 @@ export function isInventoryEnforced(): boolean {
   return process.env.INVENTORY_ENFORCEMENT === 'true';
 }
 
+let strictCache: { value: boolean; ts: number } | null = null;
+const STRICT_CACHE_TTL_MS = 5_000;
+
+export function setStrictInventoryCache(enabled: boolean): void {
+  strictCache = { value: Boolean(enabled), ts: Date.now() };
+}
+
+/**
+ * Control estricto de stock (oculta agotados y descuenta al vender).
+ * Desactivado por defecto; se activa por env (INVENTORY_ENFORCEMENT=true) o desde el panel (InventoryAlertSettings.strictStockEnabled).
+ */
+export async function isStrictInventoryEnabled(prisma?: any): Promise<boolean> {
+  if (process.env.INVENTORY_ENFORCEMENT === 'true') return true;
+  if (strictCache && Date.now() - strictCache.ts < STRICT_CACHE_TTL_MS) {
+    return strictCache.value;
+  }
+  if (!prisma) return strictCache?.value ?? false;
+  try {
+    const row = await prisma.inventoryAlertSettings?.findUnique({
+      where: { id: 'default' },
+      select: { strictStockEnabled: true },
+    });
+    const enabled = Boolean(row?.strictStockEnabled);
+    strictCache = { value: enabled, ts: Date.now() };
+    return enabled;
+  } catch {
+    return strictCache?.value ?? false;
+  }
+}
+
 /** Kill-switch de entorno (Render). El panel dueño usa StoreSettings en DB. */
 export function isWebOrdersEnabledFromEnv(): boolean {
   const v = String(process.env.WEB_ORDERS_ENABLED ?? 'true').trim().toLowerCase();

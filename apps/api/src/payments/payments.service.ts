@@ -7,8 +7,10 @@ import { ShippingService } from '../shipping/shipping.service';
 import { MercadoPagoConfig, Preference, Payment } from 'mercadopago';
 import { BrevoService } from '../mail/brevo.service';
 import { orderConfirmationHtml } from '../mail/order-email';
-import { isInventoryEnforced } from '../config/flags';
+import { isStrictInventoryEnabled } from '../config/flags';
 import { AuditService } from '../audit/audit.service';
+import { AvailabilityService } from '../availability/availability.service';
+import { InventoryAlertsService } from '../inventory-v2/inventory-alerts.service';
 import { TuuOnlineService, webPaymentProvider } from './tuu-online.service';
 import { findOpenCashierShift } from '../shifts/shift-routing';
 
@@ -59,6 +61,8 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
         private readonly brevo: BrevoService,
         private readonly audit: AuditService,
         private readonly tuuOnline: TuuOnlineService,
+        private readonly availabilityService: AvailabilityService,
+        private readonly inventoryAlerts: InventoryAlertsService,
     ) {
         const accessToken = process.env.MERCADOPAGO_ACCESS_TOKEN;
         if (accessToken) {
@@ -410,33 +414,37 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
                 include: { recipeSnapshot: true }
             });
 
-            // Reunir todos los requerimientos (con conversión de unidades)
+            // Reunir todos los requerimientos (V2 ya viene en unidad real de bodega; snapshots antiguos en g/ml se normalizan)
             const requirements = new Map<string, number>();
             for (const item of items) {
                 if (item.recipeSnapshot && item.recipeSnapshot.resolvedBoM) {
                     const bom = item.recipeSnapshot.resolvedBoM as any[];
                     for (const bomItem of bom) {
-                        let qty = bomItem.quantity * item.quantity;
+                        let qty = (Number(bomItem.quantity) || 0) * item.quantity;
+                        const bomUnit = String(bomItem.unit || '').toUpperCase();
 
-                        // ✅ CONVERSIÓN DE UNIDADES: BOM en 'g', inventario en 'KG'
-                        if (bomItem.unit === 'g') {
+                        if (bomUnit === 'G' || bomUnit === 'ML') {
                             const invItem = await tx.inventoryItem.findUnique({
                                 where: { id: bomItem.inventoryItemId },
                                 select: { unit: true }
                             });
-                            if (invItem && invItem.unit === 'KG') {
+                            if (invItem && (invItem.unit === 'KG' || invItem.unit === 'LT')) {
                                 qty = qty / 1000;
                             }
                         }
 
-                        const current = requirements.get(bomItem.inventoryItemId) || 0;
-                        requirements.set(bomItem.inventoryItemId, current + qty);
+                        if (qty > 0 && bomItem.inventoryItemId) {
+                            const current = requirements.get(bomItem.inventoryItemId) || 0;
+                            requirements.set(bomItem.inventoryItemId, current + qty);
+                        }
                     }
                 }
             }
 
-            if (requirements.size > 0 && isInventoryEnforced()) {
+            let deductedIds: string[] = [];
+            if (requirements.size > 0 && (await isStrictInventoryEnabled(tx))) {
                 const itemIds = [...requirements.keys()];
+                deductedIds = itemIds;
                 // Lock rows para prevenir race conditions con POS
                 const lockedItems: any[] = await tx.$queryRawUnsafe(
                     `SELECT id, name, "currentStock" FROM "InventoryItem" WHERE id IN (${itemIds.map((_: any, i: number) => `$${i + 1}`).join(',')}) FOR UPDATE`,
@@ -469,13 +477,21 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
                 }
             }
 
-            return true;
+            return { confirmed: true, deductedIds };
         });
 
-        if (!confirmed) {
+        const confirmedOk = typeof confirmed === 'object' ? confirmed.confirmed : confirmed;
+        const deductedIds = typeof confirmed === 'object' ? confirmed.deductedIds : [];
+
+        if (!confirmedOk) {
             await this.kitchenService.createTicket(orderId);
             await this.sendConfirmation(orderId);
             return;
+        }
+
+        if (deductedIds.length > 0) {
+            this.availabilityService.invalidateCache();
+            void this.inventoryAlerts.notifyLowStockIfNeeded(deductedIds);
         }
 
         // 3. Enviar a cocina

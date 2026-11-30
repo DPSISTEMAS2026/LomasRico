@@ -27,21 +27,27 @@ enum MeasureUnit {
 }
 
 model InventoryItem {
-  id                String      @id @default(uuid())
-  name              String
-  type              ItemType
-  unit              MeasureUnit
-  category          String      @default("GENERAL") // User-defined category (editable)
-  currentStock      Float       @default(0) // Stock real (puede ser negativo en POS)
-  minStockThreshold Float       @default(0) // Nivel de alerta
-  costPerUnit       Float       @default(0) // Costo neto por unidad (KG/UN/LT)
-  role              IngredientRole @default(BASE) // Classification for UI/Logic (Protein, Veggie, etc)
+  id                  String      @id @default(uuid())
+  name                String
+  type                ItemType
+  unit                MeasureUnit
+  category            String      @default("GENERAL") // User-defined category (editable)
+  currentStock        Float       @default(0) // Stock real (puede ser negativo en POS)
+  minStockThreshold   Float       @default(0) // Nivel de alerta
+  targetStock         Float       @default(0) // Stock ideal para sugerir compra
+  costPerUnit         Float       @default(0) // Costo neto por unidad (KG/UN/LT)
+  role                IngredientRole @default(BASE) // Classification for UI/Logic (Protein, Veggie, etc)
+  trackStock          Boolean     @default(false) // true = se controla/alerta/bloquea al encender inventario
+  supplier            String?     // Proveedor o nota rápida de compra
+  isActive            Boolean     @default(true)
+  lastLowStockAlertAt DateTime?
   
   // Si este Item es una preparacion (ej: Base Ceviche), se define con esta Receta
   productionRecipe  Recipe?     @relation("PreparedItemRecipe")
 
   // Este item puede ser parte de otras recetas
   usedInRecipes     RecipeItem[]
+  consumptionItems  ConsumptionRuleItem[]
   
   // Historial de movimientos (Log Operativo)
   movements         StockMovement[]
@@ -60,12 +66,15 @@ model StockMovement {
   
   quantity        Float         // Cantidad afectada (+Entrada / -Salida)
   unitCost        Float?        // Costo unitario de la compra (solo RESTOCK) — historial de precios
-  reason          String        // "SALE", "PRODUCTION_INPUT", "PRODUCTION_OUTPUT", "ADJUSTMENT", "WASTE"
+  reason          String        // "SALE", "RESTOCK", "PRODUCTION", "ADJUSTMENT", "WASTE_*", "CANCELLATION", "TABLE_VOID_NO_RETURN"
   referenceId     String?       // ID de Venta u Orden de Produccion relacionada
+  note            String?       // Detalle legible (ej: Venta #1340, Compra Vega)
+  actorName       String?       // Quién registró el movimiento
 
   createdAt       DateTime      @default(now())
 
   @@index([referenceId])
+  @@index([createdAt])
 }
 
 // --------------------------------------------------------
@@ -105,6 +114,9 @@ model SellingProduct {
 
   // Promociones asociadas a este producto
   promotions       Promotion[]
+
+  // Fichas de consumo v2 (por formato / opción / canal)
+  consumptionRules ConsumptionRule[]
 }
 
 model ProductVariant {
@@ -182,6 +194,8 @@ model ModifierOption {
   // Si está vinculado, la opción se desactiva cuando el stock <= 0
   inventoryItemId  String?
   inventoryItem    InventoryItem? @relation(fields: [inventoryItemId], references: [id])
+
+  consumptionRules ConsumptionRule[]
 
   createdAt        DateTime       @default(now())
 }
@@ -782,4 +796,101 @@ model StoreSettings {
   webHours         String?
   updatedAt        DateTime @updatedAt
   updatedBy        String?
+}
+
+// --------------------------------------------------------
+// MODULO DE INVENTARIO V2 (FICHAS DE CONSUMO, COMPARACION, AVISOS)
+// --------------------------------------------------------
+
+model ConsumptionRule {
+  id               String          @id @default(uuid())
+  sellingProductId String?
+  sellingProduct   SellingProduct? @relation(fields: [sellingProductId], references: [id], onDelete: Cascade)
+
+  modifierOptionId String?
+  modifierOption   ModifierOption? @relation(fields: [modifierOptionId], references: [id], onDelete: Cascade)
+
+  /// BASE | OPTION_ITEMS | SIZE_WEIGHT | MULTIPLIER | NO_VEGGIE
+  kind             String          @default("ITEMS")
+  /// Canal específico (ALL | WEB | POS | SALON)
+  channel          String          @default("ALL")
+  /// Para formatos de platos pesables (ej: 250, 350, 500, 750, 1000)
+  weightGrams      Float?
+  /// Gramos totales de proteína (opcional, si se quiere fijar aparte del estándar)
+  proteinGrams     Float?
+  /// Factor multiplicador de la línea (ej: promo 2x -> 2)
+  multiplier       Float           @default(1)
+  notes            String?
+
+  items            ConsumptionRuleItem[]
+
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+
+  @@index([sellingProductId])
+  @@index([modifierOptionId])
+}
+
+model ConsumptionRuleItem {
+  id              String          @id @default(uuid())
+  ruleId          String
+  rule            ConsumptionRule @relation(fields: [ruleId], references: [id], onDelete: Cascade)
+
+  inventoryItemId String
+  inventoryItem   InventoryItem   @relation(fields: [inventoryItemId], references: [id], onDelete: Cascade)
+
+  /// Cantidad en la unidad base del InventoryItem (KG, LT o UN)
+  quantity        Float
+  /// BASE | PROTEIN_MAIN | PROTEIN_SPECIAL | VEGGIE | PACKAGING | RETAIL
+  role            String          @default("BASE")
+  /// Si true, se omite cuando el cliente elige quitar verduras
+  omitIfNoVeggies Boolean         @default(false)
+
+  @@index([ruleId])
+  @@index([inventoryItemId])
+}
+
+model InventoryShadowLog {
+  id         String   @id @default(uuid())
+  saleId     String
+  saleCode   String?
+  channel    String
+  oldBom     Json
+  newBom     Json
+  oldCost    Float    @default(0)
+  newCost    Float    @default(0)
+  hasDiff    Boolean  @default(false)
+  notes      String?
+  createdAt  DateTime @default(now())
+
+  @@index([saleId])
+  @@index([createdAt])
+}
+
+model InventoryAlertSettings {
+  id                  String    @id @default("default")
+  recipientEmail      String    @default("d.diazaraya19@gmail.com")
+  ccEmails            String?
+  lowStockEnabled     Boolean   @default(true)
+  dailySummaryEnabled Boolean   @default(true)
+  dailySummaryHour    Int       @default(21)
+  dailySummaryMinute  Int       @default(30)
+  includeZeroStock    Boolean   @default(true)
+  onlyTrackedItems    Boolean   @default(true)
+  strictStockEnabled  Boolean   @default(false)
+  lastDailySentAt     DateTime?
+  updatedAt           DateTime  @updatedAt
+}
+
+model InventoryAlertLog {
+  id         String   @id @default(uuid())
+  type       String   // LOW_STOCK | DAILY_BUY_LIST | TEST
+  recipient  String
+  subject    String
+  itemsCount Int      @default(0)
+  status     String   @default("SENT") // SENT | FAILED
+  error      String?
+  createdAt  DateTime @default(now())
+
+  @@index([createdAt])
 }

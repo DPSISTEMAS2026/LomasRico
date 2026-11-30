@@ -764,13 +764,23 @@ export default function CatalogManagementPage() {
                                     {editingProduct.id === 'NEW' ? 'Nuevo producto' : editingProduct.name}
                                 </h3>
                             </div>
-                            <button onClick={() => {
-                                setEditingProduct(null);
-                                setModifierSearchQuery('');
-                                setEditorTab('config');
-                            }} className="p-3 bg-slate-50 hover:bg-red-50 hover:text-red-500 rounded-full transition-all shrink-0">
-                                <X className="w-5 h-5" />
-                            </button>
+                            <div className="flex items-center gap-2 shrink-0">
+                                {editingProduct?.id && (
+                                    <a
+                                        href={`/owner/inventory?tab=sheets&productId=${editingProduct.id}`}
+                                        className="px-3 py-2 rounded-xl bg-orange-50 border border-orange-200 text-orange-700 hover:bg-orange-100 text-[10px] font-black uppercase flex items-center gap-1.5"
+                                    >
+                                        <ChefHat size={14} /> Receta
+                                    </a>
+                                )}
+                                <button onClick={() => {
+                                    setEditingProduct(null);
+                                    setModifierSearchQuery('');
+                                    setEditorTab('config');
+                                }} className="p-3 bg-slate-50 hover:bg-red-50 hover:text-red-500 rounded-full transition-all shrink-0">
+                                    <X className="w-5 h-5" />
+                                </button>
+                            </div>
                         </div>
 
                         <div className="px-4 md:px-6 pt-3 shrink-0">

@@ -1,10 +1,11 @@
 import { Injectable, BadRequestException, ConflictException, Logger, NotFoundException } from '@nestjs/common';
 import { AuditService } from '../audit/audit.service';
 import type { VoidApproval } from '../kitchen/kitchen.service';
-import { isInventoryEnforced } from '../config/flags';
+import { isStrictInventoryEnabled } from '../config/flags';
 import { PrismaService } from '../database/prisma.service';
-import { RecipeResolverService } from '../recipe-engineering/recipe-resolver.service';
+import { ConsumptionEngineService } from '../inventory-v2/consumption-engine.service';
 import { InventoryService } from '../inventory/inventory.service';
+import { InventoryAlertsService } from '../inventory-v2/inventory-alerts.service';
 import { ShippingService } from '../shipping/shipping.service';
 import { AvailabilityService } from '../availability/availability.service';
 import { CreateSaleDto } from './dto/create-sale.dto';
@@ -36,17 +37,18 @@ export class SalesService {
 
     constructor(
         private prisma: PrismaService,
-        private recipeResolver: RecipeResolverService,
+        private consumptionEngine: ConsumptionEngineService,
         private inventoryService: InventoryService,
         private shippingService: ShippingService, // Injected for server-side validation
         private availabilityService: AvailabilityService,
         private audit: AuditService,
         private terminal: TuuTerminalService,
+        private inventoryAlerts: InventoryAlertsService,
     ) { }
 
     async validateItem(dto: ValidateSaleItemDto) {
         const variant = await this.prisma.productVariant.findUnique({
-            where: { id: dto.productVariantId }
+            where: { id: dto.productVariantId },
         });
 
         if (!variant) {
@@ -54,16 +56,18 @@ export class SalesService {
         }
 
         try {
-            const bom = await this.recipeResolver.resolveBom(
-                dto.productVariantId,
-                dto.modifiers || {},
-                false // empanadas necesitan descontar como unidad, no expandir
-            );
+            const resolved = variant.sellingProductId
+                ? await this.consumptionEngine.resolveLineConsumption({
+                      sellingProductId: variant.sellingProductId,
+                      quantity: 1,
+                      modifiers: dto.modifiers || {},
+                  })
+                : { items: [] };
 
             return {
                 valid: true,
                 productName: variant.name,
-                estimatedBom: bom.map(b => ({ name: b.name, qty: b.quantity, unit: b.unit }))
+                estimatedBom: resolved.items.map((b) => ({ name: b.name, qty: b.quantity, unit: b.unit })),
             };
 
         } catch (error: any) {
@@ -197,8 +201,8 @@ export class SalesService {
             let price: number;
             let productId: string | null = null;
             let variantId: string | null = null;
-            let bomIdentifier: string;
-            let product: any = null; // ✅ Definir fuera del if
+            let resolvedProductId: string | null = null;
+            let product: any = null;
 
             if (itemDto.sellingProductId) {
                 product = productMap.get(itemDto.sellingProductId);
@@ -207,7 +211,7 @@ export class SalesService {
                 }
                 price = Number(product.price);
                 productId = product.id;
-                bomIdentifier = product.id;
+                resolvedProductId = product.id;
             } else {
                 const variant = variantMap.get(itemDto.productVariantId);
                 if (!variant) {
@@ -215,16 +219,11 @@ export class SalesService {
                 }
                 price = Number(variant.price);
                 variantId = variant.id;
-                bomIdentifier = variant.id;
+                resolvedProductId = variant.sellingProductId || null;
             }
 
-            // ✅ Los modifiers (selectedProteins, removedIngredients) usan IDs semánticos
-            // definidos en shared-types (ej: 'salmon', 'atun'), no UUIDs de InventoryItem.
-            // La validación real ocurre en RecipeResolver.resolveBom().
             if (itemDto.modifiers) {
                 const { selectedProteins } = itemDto.modifiers;
-
-                // Solo validar el límite de proteínas si el producto es configurable
                 if (selectedProteins && selectedProteins.length > 0) {
                     if (product && product.isConfigurable && product.maxProteins) {
                         if (selectedProteins.length > product.maxProteins) {
@@ -237,76 +236,52 @@ export class SalesService {
                 }
             }
 
-            // Resolve BOM
-            const bom = await this.recipeResolver.resolveBom(
-                bomIdentifier,
-                itemDto.modifiers || {},
-                false // empanadas necesitan descontar como unidad, no expandir
-            );
+            // Resolver consumo determinístico V2 (ya entrega cantidades en la unidad base de bodega: KG, LT o UN)
+            const lineQty = Math.max(1, Number(itemDto.quantity) || 1);
+            const resolved = resolvedProductId
+                ? await this.consumptionEngine.resolveLineConsumption({
+                      sellingProductId: resolvedProductId,
+                      quantity: lineQty,
+                      channel,
+                      modifiers: itemDto.modifiers || {},
+                  })
+                : { items: [], totalCost: 0, multiplierApplied: 1, warnings: [], hasAnyRule: false };
 
-            // ---- CÁLCULO DE COSTO REAL (CONGELADO EN VENTA) ----
-            // Fetching costPerUnit for each BOM item from InventoryItem table
             const costBreakdown = { proteinas: 0, base: 0, verduras: 0, otros: 0 };
             let costSnapshot = 0;
 
-            const enrichedBom = await Promise.all(
-                bom.map(async (bomItem) => {
-                    const invItem = await this.prisma.inventoryItem.findUnique({
-                        where: { id: bomItem.inventoryItemId },
-                        select: { costPerUnit: true, role: true }
-                    });
+            const enrichedBom = resolved.items.map((c) => {
+                const perUnitQty = Math.round((c.quantity / lineQty) * 10000) / 10000;
+                const perUnitSub = Math.round((c.subtotal / lineQty) * 100) / 100;
+                costSnapshot += perUnitSub;
 
-                    const costPerUnit = Number(invItem?.costPerUnit || 0);
-                    // Normalize quantity to base unit (KG or LT)
-                    let qty = bomItem.quantity;
-                    if (bomItem.unit === 'G' || bomItem.unit === 'ML') qty /= 1000;
-
-                    const subtotal = qty * costPerUnit;
-                    costSnapshot += subtotal;
-
-                    // Breakdown by role
-                    const role = invItem?.role || 'BASE';
-                    if (role === 'PROTEIN_MAIN' || role === 'PROTEIN_SPECIAL') {
-                        costBreakdown.proteinas += subtotal;
-                    } else if (role === 'BASE') {
-                        costBreakdown.base += subtotal;
-                    } else if (role === 'VEGGIE') {
-                        costBreakdown.verduras += subtotal;
-                    } else {
-                        costBreakdown.otros += subtotal;
-                    }
-
-                    return {
-                        ...bomItem,
-                        costPerUnit,
-                        subtotal: Math.round(subtotal * 100) / 100,
-                    };
-                })
-            );
-
-            costSnapshot = Math.round(costSnapshot * 100) / 100;
-            // -------------------------------------------------------
-
-            // Accumulate inventory requirements (with unit conversion)
-            for (const bomItem of bom) {
-                let qty = bomItem.quantity * itemDto.quantity;
-
-                // ✅ CONVERSIÓN DE UNIDADES: BOM puede devolver en 'g' pero inventario está en 'KG'
-                // Si el BOM dice gramos y el inventario está en KG, convertir
-                if (bomItem.unit === 'g') {
-                    // Buscar la unidad real del inventario
-                    const invItem = await this.prisma.inventoryItem.findUnique({
-                        where: { id: bomItem.inventoryItemId },
-                        select: { unit: true }
-                    });
-                    if (invItem && invItem.unit === 'KG') {
-                        qty = qty / 1000; // g → KG
-                    }
+                if (c.role === 'PROTEIN_MAIN' || c.role === 'PROTEIN_SPECIAL') {
+                    costBreakdown.proteinas += perUnitSub;
+                } else if (c.role === 'BASE') {
+                    costBreakdown.base += perUnitSub;
+                } else if (c.role === 'VEGGIE') {
+                    costBreakdown.verduras += perUnitSub;
+                } else {
+                    costBreakdown.otros += perUnitSub;
                 }
 
-                const currentReq = totalRequirements.get(bomItem.inventoryItemId) || 0;
-                totalRequirements.set(bomItem.inventoryItemId, currentReq + qty);
-            }
+                // Acumular requerimientos totales de la línea en unidad real de inventario
+                totalRequirements.set(
+                    c.inventoryItemId,
+                    (totalRequirements.get(c.inventoryItemId) || 0) + c.quantity,
+                );
+
+                return {
+                    inventoryItemId: c.inventoryItemId,
+                    name: c.name,
+                    quantity: perUnitQty,
+                    unit: c.unit,
+                    costPerUnit: c.costPerUnit,
+                    subtotal: perUnitSub,
+                };
+            });
+
+            costSnapshot = Math.round(costSnapshot * 100) / 100;
 
             const itemPricing = pricingByItem[items.indexOf(itemDto)];
             price = (itemPricing.finalPriceOverride ?? price) + itemPricing.extras;
@@ -553,17 +528,18 @@ export class SalesService {
                 // Canales externos ya fueron aceptados por la plataforma → solo alertar, no bloquear
                 const isExternalChannel = channel === 'UBER_EATS' || channel === 'PEDIDOS_YA';
 
-                if (isInventoryEnforced() && itemIds.length > 0) {
+                const strictInventory = await isStrictInventoryEnabled(tx);
+                if (strictInventory && itemIds.length > 0) {
                     // Lock rows — la segunda transacción esperará hasta que la primera haga commit
                     const lockedItems: any[] = await tx.$queryRawUnsafe(
-                        `SELECT id, name, "currentStock" FROM "InventoryItem" WHERE id IN (${itemIds.map((_: any, i: number) => `$${i + 1}`).join(',')}) FOR UPDATE`,
+                        `SELECT id, name, "currentStock", "trackStock" FROM "InventoryItem" WHERE id IN (${itemIds.map((_: any, i: number) => `$${i + 1}`).join(',')}) FOR UPDATE`,
                         ...itemIds
                     );
 
-                    // Verificar stock con los datos lockeados
+                    // Verificar stock con los datos lockeados (solo bloquea ítems con trackStock activo)
                     for (const lockedItem of lockedItems) {
                         const requiredQty = totalRequirements.get(lockedItem.id) || 0;
-                        if (Number(lockedItem.currentStock) < requiredQty) {
+                        if (lockedItem.trackStock && Number(lockedItem.currentStock) < requiredQty) {
                             if (isExternalChannel) {
                                 // ⚠️ Órdenes externas: alertar pero NO bloquear (ya fueron aceptadas en la app)
                                 this.logger.warn(
@@ -598,7 +574,7 @@ export class SalesService {
                     }
 
                     this.availabilityService.invalidateCache();
-                } else if (!isInventoryEnforced()) {
+                } else if (!strictInventory) {
                     this.logger.warn('Inventario en pausa — no se bloquea ni se descuenta stock');
                 }
 
@@ -683,8 +659,14 @@ export class SalesService {
                 this.availabilityService.invalidateCache();
             }
 
+            return { sale, isPending };
+        }, { maxWait: 10000, timeout: 30000 })
+        .then(async ({ sale, isPending }) => {
+            if (!isPending && (await isStrictInventoryEnabled(this.prisma)) && totalRequirements.size > 0) {
+                void this.inventoryAlerts.notifyLowStockIfNeeded([...totalRequirements.keys()]);
+            }
             return sale;
-        }, { maxWait: 10000, timeout: 30000 });
+        });
     }
 
     /** Estado de pago para el regreso del checkout. Sin datos del cliente. */

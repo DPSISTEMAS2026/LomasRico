@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Body, Param, Patch, Delete, Query, Logger, UseGuards } from '@nestjs/common';
+import { Controller, Get, Post, Put, Body, Param, Patch, Delete, Query, Logger, UseGuards } from '@nestjs/common';
 import { InventoryService } from './inventory.service';
 import { AvailabilityService } from '../availability/availability.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -18,9 +18,9 @@ export class InventoryController {
 
     @Roles(...STAFF_ROLES)
     @Get()
-    findAll() {
+    findAll(@Query('includeInactive') includeInactive?: string) {
         this.logger.log('GET /inventory hit');
-        return this.service.findAll();
+        return this.service.findAll(includeInactive === 'true');
     }
 
     @Post()
@@ -65,8 +65,8 @@ export class InventoryController {
     }
 
     @Post(':id/restock')
-    async restock(@Param('id') id: string, @Body() body: { quantity: number; unitCost: number }) {
-        const result = await this.service.restock(id, body.quantity, body.unitCost);
+    async restock(@Param('id') id: string, @Body() body: { quantity: number; unitCost: number; note?: string }) {
+        const result = await this.service.restock(id, body.quantity, body.unitCost, { note: body.note });
         this.availabilityService.invalidateCache();
         return result;
     }
@@ -84,6 +84,16 @@ export class InventoryController {
     }
 
     // ─── PRODUCCIÓN DE SUB-RECETA ───────────────────────────
+    @Put(':id/formula')
+    async savePreparationFormula(
+        @Param('id') id: string,
+        @Body() body: { baseWeight?: number; items?: { ingredientId: string; quantity: number; unit?: string; role?: string }[] },
+    ) {
+        const result = await this.service.savePreparationFormula(id, body);
+        this.availabilityService.invalidateCache();
+        return result;
+    }
+
     @Post(':id/produce')
     async produceSubRecipe(
         @Param('id') id: string,
@@ -102,6 +112,14 @@ export class InventoryController {
         @Query('limit') limit?: string,
     ) {
         return this.service.getMovements(id, parseInt(limit || '50'));
+    }
+
+    @Get(':id/price-history')
+    getPriceHistory(
+        @Param('id') id: string,
+        @Query('days') days?: string,
+    ) {
+        return this.service.getPriceHistory(id, parseInt(days || '30', 10));
     }
 
     // ─── HISTORIAL GLOBAL ───────────────────────────────────

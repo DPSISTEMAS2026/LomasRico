@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
-import { isInventoryEnforced } from '../config/flags';
+import { isStrictInventoryEnabled } from '../config/flags';
 
 /**
  * AvailabilityService — Calcula la disponibilidad dinámica de productos
@@ -34,6 +34,7 @@ export interface ModifierOptionAvailability {
 
 interface CacheEntry {
     data: Map<string, ProductAvailability>;
+    strict: boolean;
     timestamp: number;
 }
 
@@ -58,12 +59,14 @@ export class AvailabilityService {
      * Devuelve un Map<productId, ProductAvailability>.
      */
     async calculateAll(): Promise<Map<string, ProductAvailability>> {
+        const strict = await isStrictInventoryEnabled(this.prisma);
+
         // Verificar cache
-        if (this.cache && (Date.now() - this.cache.timestamp) < this.CACHE_TTL_MS) {
+        if (this.cache && this.cache.strict === strict && (Date.now() - this.cache.timestamp) < this.CACHE_TTL_MS) {
             return this.cache.data;
         }
 
-        if (!isInventoryEnforced()) {
+        if (!strict) {
             const products = await this.prisma.sellingProduct.findMany({
                 where: { isActive: true },
                 select: { id: true },
@@ -76,61 +79,131 @@ export class AvailabilityService {
                     available: true,
                 });
             }
-            this.cache = { data: result, timestamp: Date.now() };
-            this.logger.log(`Inventario en pausa — ${products.length} productos disponibles`);
+            this.cache = { data: result, strict, timestamp: Date.now() };
             return result;
         }
 
         const startTime = Date.now();
 
-        // 1. Obtener todo el inventario de una vez (1 query)
-        const allInventory = await this.prisma.inventoryItem.findMany({
-            select: { id: true, name: true, currentStock: true, unit: true }
-        });
+        // 1. Obtener todo el inventario y reglas V2 de una vez
+        const [allInventory, v2Rules, products] = await Promise.all([
+            this.prisma.inventoryItem.findMany({
+                select: { id: true, name: true, currentStock: true, unit: true, trackStock: true },
+            }),
+            (this.prisma as any).consumptionRule.findMany({
+                where: { sellingProductId: { not: null } },
+                include: { items: true },
+            }),
+            this.prisma.sellingProduct.findMany({
+                where: { isActive: true },
+                select: {
+                    id: true,
+                    name: true,
+                    recipe: {
+                        select: {
+                            baseWeight: true,
+                            items: {
+                                select: {
+                                    ingredientId: true,
+                                    quantity: true,
+                                    role: true,
+                                    ingredient: { select: { name: true, unit: true } },
+                                },
+                            },
+                        },
+                    },
+                },
+            }),
+        ]);
+
         const stockMap = new Map(allInventory.map(i => [i.id, {
             name: i.name,
             stock: Number(i.currentStock),
-            unit: i.unit
+            unit: i.unit,
+            trackStock: i.trackStock === true,
         }]));
 
-        // 2. Obtener todos los productos activos con sus recetas (1 query)
-        const products = await this.prisma.sellingProduct.findMany({
-            where: { isActive: true },
-            select: {
-                id: true,
-                name: true,
-                recipe: {
-                    select: {
-                        baseWeight: true,
-                        items: {
-                            select: {
-                                ingredientId: true,
-                                quantity: true,
-                                role: true,
-                                ingredient: {
-                                    select: { name: true, unit: true }
-                                }
-                            }
-                        }
-                    }
-                }
+        // Agrupar reglas V2 por producto (BASE / BASE_CEVICHE + tamaños SIZE_WEIGHT)
+        const v2BaseByProduct = new Map<string, any>();
+        const v2MinSizeByProduct = new Map<string, number>();
+        for (const r of v2Rules) {
+            if (!r.sellingProductId) continue;
+            if ((r.kind === 'BASE' || r.kind === 'BASE_CEVICHE') && !r.modifierOptionId) {
+                v2BaseByProduct.set(r.sellingProductId, r);
+            } else if (r.kind === 'SIZE_WEIGHT' && Number(r.weightGrams) > 0) {
+                const prev = v2MinSizeByProduct.get(r.sellingProductId);
+                const w = Number(r.weightGrams);
+                if (!prev || w < prev) v2MinSizeByProduct.set(r.sellingProductId, w);
             }
-        });
+        }
 
         const result = new Map<string, ProductAvailability>();
 
         for (const product of products) {
-            const availability = await this.calculateForProduct(product, stockMap);
-            result.set(product.id, availability);
+            const v2Rule = v2BaseByProduct.get(product.id);
+            if (v2Rule && Array.isArray(v2Rule.items) && v2Rule.items.length > 0) {
+                const minSizeW = v2MinSizeByProduct.get(product.id);
+                const scale = v2Rule.weightGrams > 0 && minSizeW ? minSizeW / v2Rule.weightGrams : 1;
+                result.set(product.id, this.calculateFromV2Rule(product.id, v2Rule.items, scale, stockMap));
+            } else {
+                const availability = await this.calculateForProduct(product, stockMap, true);
+                result.set(product.id, availability);
+            }
         }
 
         // Guardar en cache
-        this.cache = { data: result, timestamp: Date.now() };
+        this.cache = { data: result, strict, timestamp: Date.now() };
 
         const elapsed = Date.now() - startTime;
         this.logger.log(`📊 Availability calculated for ${products.length} products in ${elapsed}ms`);
 
         return result;
+    }
+
+    private calculateFromV2Rule(
+        productId: string,
+        ruleItems: { inventoryItemId: string; quantity: number }[],
+        scale: number,
+        stockMap: Map<string, { name: string; stock: number; unit: string; trackStock: boolean }>,
+    ): ProductAvailability {
+        let minUnits = Infinity;
+        let bottleneckName = '';
+        const ingredientDetails: ProductAvailability['ingredients'] = [];
+
+        for (const ri of ruleItems) {
+            const invItem = stockMap.get(ri.inventoryItemId);
+            if (!invItem || !invItem.trackStock) continue;
+            const required = (Number(ri.quantity) || 0) * scale;
+            if (required <= 0) continue;
+
+            const maxFromThis = Math.max(0, Math.floor(invItem.stock / required));
+            ingredientDetails.push({
+                name: invItem.name,
+                required,
+                available: invItem.stock,
+                maxUnits: maxFromThis,
+            });
+            if (maxFromThis < minUnits) {
+                minUnits = maxFromThis;
+                bottleneckName = invItem.name;
+            }
+        }
+
+        if (minUnits === Infinity) minUnits = 999;
+
+        let stockAlert: string | undefined;
+        if (minUnits === 0) stockAlert = '🔴 AGOTADO';
+        else if (minUnits <= 3) stockAlert = `🟠 ¡Últim${minUnits === 1 ? 'o' : 'os'} ${minUnits}!`;
+        else if (minUnits <= 10) stockAlert = `🟡 Quedan ${minUnits}`;
+
+        return {
+            productId,
+            maxQuantity: minUnits,
+            available: minUnits > 0,
+            stockAlert,
+            bottleneck: minUnits <= 10 ? bottleneckName : undefined,
+            ingredients: ingredientDetails,
+        };
     }
 
     /**
@@ -150,12 +223,14 @@ export class AvailabilityService {
                 }[];
             } | null;
         },
-        stockMap?: Map<string, { name: string; stock: number; unit: string }>
+        stockMap?: Map<string, { name: string; stock: number; unit: string; trackStock: boolean }>,
+        forceStrict?: boolean,
     ): Promise<ProductAvailability> {
-        if (!isInventoryEnforced()) {
+        const strict = forceStrict ?? await isStrictInventoryEnabled(this.prisma);
+        if (!strict) {
             return { productId: product.id, maxQuantity: 999, available: true };
         }
-        // Productos sin receta (ej: Coca-Cola, RETAIL) → siempre disponibles
+        // Productos sin receta (ej: Coca-Cola, RETAIL, o platos sin ficha aún) → siempre disponibles
         if (!product.recipe || product.recipe.items.length === 0) {
             return {
                 productId: product.id,
@@ -171,12 +246,13 @@ export class AvailabilityService {
             const ingredientIds = product.recipe.items.map(i => i.ingredientId);
             const items = await this.prisma.inventoryItem.findMany({
                 where: { id: { in: ingredientIds } },
-                select: { id: true, name: true, currentStock: true, unit: true }
+                select: { id: true, name: true, currentStock: true, unit: true, trackStock: true }
             });
             stockMap = new Map(items.map(i => [i.id, {
                 name: i.name,
                 stock: Number(i.currentStock),
-                unit: i.unit
+                unit: i.unit,
+                trackStock: i.trackStock === true,
             }]));
         }
 
@@ -186,18 +262,7 @@ export class AvailabilityService {
 
         for (const recipeItem of product.recipe.items) {
             const invItem = stockMap.get(recipeItem.ingredientId);
-            if (!invItem) {
-                // Ingrediente no encontrado en inventario → 0 disponible
-                minUnits = 0;
-                bottleneckName = recipeItem.ingredient?.name || 'Desconocido';
-                ingredientDetails.push({
-                    name: bottleneckName,
-                    required: recipeItem.quantity,
-                    available: 0,
-                    maxUnits: 0
-                });
-                continue;
-            }
+            if (!invItem || !invItem.trackStock) continue;
 
             const requiredPerUnit = recipeItem.quantity;
             if (requiredPerUnit <= 0) continue; // Ingrediente con cantidad 0 no limita
@@ -312,17 +377,23 @@ export class AvailabilityService {
      *   2. recipeId → chequeo de todos los ingredientes de la receta vinculada
      */
     async calculateModifierOptionsAvailability(
-        stockMap?: Map<string, { name: string; stock: number; unit: string }>
+        stockMap?: Map<string, { name: string; stock: number; unit: string; trackStock: boolean }>
     ): Promise<Map<string, ModifierOptionAvailability>> {
+        const result = new Map<string, ModifierOptionAvailability>();
+        if (!(await isStrictInventoryEnabled(this.prisma))) {
+            return result;
+        }
+
         // Cargar stock si no se proporcionó
         if (!stockMap) {
             const allInventory = await this.prisma.inventoryItem.findMany({
-                select: { id: true, name: true, currentStock: true, unit: true }
+                select: { id: true, name: true, currentStock: true, unit: true, trackStock: true }
             });
             stockMap = new Map(allInventory.map(i => [i.id, {
                 name: i.name,
                 stock: Number(i.currentStock),
-                unit: i.unit
+                unit: i.unit,
+                trackStock: i.trackStock === true,
             }]));
         }
 
@@ -346,8 +417,6 @@ export class AvailabilityService {
             }
         });
 
-        const result = new Map<string, ModifierOptionAvailability>();
-
         for (const option of modifierOptions) {
             // MODO 1: Enlace directo a inventario (proteínas, retail, salsas, etc.)
             if (option.inventoryItemId) {
@@ -355,14 +424,26 @@ export class AvailabilityService {
                 if (!invItem) {
                     result.set(option.id, {
                         optionId: option.id,
-                        available: false,
-                        maxQuantity: 0,
-                        bottleneck: 'Item no encontrado'
+                        available: true,
+                        maxQuantity: 999,
+                    });
+                    continue;
+                }
+                if (!invItem.trackStock) {
+                    result.set(option.id, {
+                        optionId: option.id,
+                        available: true,
+                        maxQuantity: 999,
                     });
                     continue;
                 }
 
-                const stockAvailable = Math.max(0, Math.floor(invItem.stock));
+                const isWeightOrVol = invItem.unit === 'KG' || invItem.unit === 'LT';
+                const stockAvailable = invItem.stock <= 0
+                    ? 0
+                    : isWeightOrVol
+                      ? Math.max(1, Math.floor(invItem.stock / 0.1))
+                      : Math.floor(invItem.stock);
                 result.set(option.id, {
                     optionId: option.id,
                     available: invItem.stock > 0,
@@ -387,11 +468,7 @@ export class AvailabilityService {
 
             for (const recipeItem of option.recipe.items) {
                 const invItem = stockMap.get(recipeItem.ingredientId);
-                if (!invItem) {
-                    minUnits = 0;
-                    bottleneckName = recipeItem.ingredient?.name || 'Desconocido';
-                    continue;
-                }
+                if (!invItem || !invItem.trackStock) continue;
 
                 const requiredPerUnit = recipeItem.quantity;
                 if (requiredPerUnit <= 0) continue;
@@ -423,9 +500,41 @@ export class AvailabilityService {
             });
         }
 
+        // Verificar también reglas V2 de opción (OPTION_ITEMS)
+        const v2OptionRules: any[] = await (this.prisma as any).consumptionRule.findMany({
+            where: { modifierOptionId: { not: null }, kind: 'OPTION_ITEMS' },
+            include: { items: true },
+        });
+        for (const r of v2OptionRules) {
+            if (!r.modifierOptionId || !Array.isArray(r.items) || r.items.length === 0) continue;
+            let minUnits = Infinity;
+            let bottleneckName = '';
+            for (const ri of r.items) {
+                const invItem = stockMap.get(ri.inventoryItemId);
+                if (!invItem || !invItem.trackStock) continue;
+                const req = Number(ri.quantity) || 0;
+                if (req <= 0) continue;
+                const maxFromThis = Math.max(0, Math.floor(invItem.stock / req));
+                if (maxFromThis < minUnits) {
+                    minUnits = maxFromThis;
+                    bottleneckName = invItem.name;
+                }
+            }
+            if (minUnits === Infinity) continue;
+            const prev = result.get(r.modifierOptionId);
+            if (!prev || minUnits < prev.maxQuantity) {
+                result.set(r.modifierOptionId, {
+                    optionId: r.modifierOptionId,
+                    available: minUnits > 0,
+                    maxQuantity: minUnits,
+                    bottleneck: minUnits <= 5 ? bottleneckName : undefined,
+                });
+            }
+        }
+
         const directCount = modifierOptions.filter(o => o.inventoryItemId).length;
         const recipeCount = modifierOptions.filter(o => !o.inventoryItemId && o.recipeId).length;
-        this.logger.debug(`📊 Modifier availability: ${result.size} options checked (${directCount} direct, ${recipeCount} recipe-based)`);
+        this.logger.debug(`📊 Modifier availability: ${result.size} options checked (${directCount} direct, ${recipeCount} recipe-based, ${v2OptionRules.length} V2 rules)`);
         return result;
     }
 }

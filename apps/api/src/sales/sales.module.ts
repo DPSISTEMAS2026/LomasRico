@@ -1,15 +1,15 @@
 import { Module } from '@nestjs/common';
 import { SalesService } from './sales.service';
 import { SalesController } from './sales.controller';
-import { RecipeEngineeringModule } from '../recipe-engineering/recipe-engineering.module';
 import { InventoryModule } from '../inventory/inventory.module';
+import { InventoryV2Module } from '../inventory-v2/inventory-v2.module';
 import { ShippingModule } from '../shipping/shipping.module';
 import { AvailabilityModule } from '../availability/availability.module';
 import { TuuModule } from '../payments/tuu.module';
 import { StoreSettingsModule } from '../store-settings/store-settings.module';
 
 @Module({
-    imports: [RecipeEngineeringModule, InventoryModule, ShippingModule, AvailabilityModule, TuuModule, StoreSettingsModule],
+    imports: [InventoryModule, InventoryV2Module, ShippingModule, AvailabilityModule, TuuModule, StoreSettingsModule],
     controllers: [SalesController],
     providers: [SalesService],
     exports: [SalesService],

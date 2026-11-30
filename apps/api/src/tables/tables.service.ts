@@ -1,7 +1,5 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
-import { RecipeResolverService } from '../recipe-engineering/recipe-resolver.service';
-import { isInventoryEnforced } from '../config/flags';
 import { modifierPricingByItem, validQuantity } from '../common/modifier-pricing';
 import { TuuTerminalService, cardTerminalEnabled, isTerminalPaymentMethod } from '../payments/tuu-terminal.service';
 
@@ -13,7 +11,6 @@ const PAYMENT_METHODS = new Set(['CASH', 'MP', 'MERCADO_PAGO', 'TRANSFER', 'DEBI
 export class TablesService implements OnModuleInit {
     constructor(
         private prisma: PrismaService,
-        private recipeResolver: RecipeResolverService,
         private terminal: TuuTerminalService,
     ) {}
 

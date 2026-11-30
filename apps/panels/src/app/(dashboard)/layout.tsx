@@ -90,7 +90,6 @@ export default function DashboardLayout({
         { href: '/owner/modifiers', icon: Layers, label: 'Modificadores', moduleId: 'modifiers', roles: ['OWNER', 'ADMIN'] },
         { href: '/owner/banners', icon: MonitorSmartphone, label: 'Marketing', moduleId: 'banners', roles: ['OWNER', 'ADMIN'] },
         { href: '/owner/inventory', icon: ClipboardList, label: 'Inventario', moduleId: 'inventory', roles: ['OWNER', 'ADMIN'] },
-        { href: '/owner/recipes', icon: Flame, label: 'Recetas', moduleId: 'recipes', roles: ['OWNER', 'ADMIN'] },
         { href: '/owner/reports', icon: BarChart3, label: 'Reportes', moduleId: 'reports', roles: ['OWNER', 'ADMIN'] },
         { href: '/owner/customers', icon: Users, label: 'Clientes', moduleId: 'customers', roles: ['OWNER', 'ADMIN'] },
         { href: '/owner/inbox/whatsapp', icon: MessageSquare, label: 'WhatsApp Bot', moduleId: 'whatsapp', roles: ['OWNER', 'ADMIN'] },

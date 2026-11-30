@@ -2,10 +2,9 @@ import { Injectable, OnModuleInit, Logger, BadRequestException, NotFoundExceptio
 import { PrismaService } from '../database/prisma.service';
 import { AvailabilityService } from '../availability/availability.service';
 import { cleanModifierLabel } from '../common/clean-label';
-import { isInventoryEnforced } from '../config/flags';
+import { isStrictInventoryEnabled } from '../config/flags';
 
 import { MOCK_PRODUCTS } from './products.seed';
-import { seedMasterRecipes } from '../recipe-engineering/master-recipes.seed';
 
 @Injectable()
 export class ProductsService implements OnModuleInit {
@@ -111,19 +110,6 @@ export class ProductsService implements OnModuleInit {
                         }
                     });
                 }
-            }
-
-            // 3. Seed Master Recipes (solo si no existen)
-            try {
-                const existingRecipes = await this.prisma.recipe.count();
-                if (existingRecipes === 0) {
-                    this.logger.log('No recipes found, seeding master recipes...');
-                    await seedMasterRecipes(this.prisma);
-                } else {
-                    this.logger.log(`${existingRecipes} recipes exist, skipping seed.`);
-                }
-            } catch (e) {
-                this.logger.warn('Master Recipes seeding skipped: ' + e.message);
             }
 
             this.logger.log('Catalog Sync Complete.');
@@ -276,7 +262,7 @@ export class ProductsService implements OnModuleInit {
         let modifierAvailMap: Map<string, any>;
         const tAvail = Date.now();
         try {
-            if (isInventoryEnforced()) {
+            if (await isStrictInventoryEnabled(this.prisma)) {
                 availabilityMap = await this.availabilityService.calculateAll();
                 modifierAvailMap = await this.availabilityService.calculateModifierOptionsAvailability();
             } else {

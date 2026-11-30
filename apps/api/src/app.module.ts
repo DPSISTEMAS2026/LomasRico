@@ -9,14 +9,13 @@ import { UsersModule } from './users/users.module';
 
 // Feature Modules (Ordered by Dependency/Flow)
 import { InventoryModule } from './inventory/inventory.module';         // 1. Stock & Items
-import { RecipeEngineeringModule } from './recipe-engineering/recipe-engineering.module'; // 2. BoM Logic
+import { InventoryV2Module } from './inventory-v2/inventory-v2.module';   // 1b. Fichas, Consumo & Avisos
 import { ShippingModule } from './shipping/shipping.module';             // 3. Logistics
 import { PaymentsModule } from './payments/payments.module';             // 4. Payments (Simulated)
 import { SalesModule } from './sales/sales.module';                     // 5. Transactions
 import { ProductsModule } from './products/products.module';               // 6. Products Management
 import { StatsModule } from './stats/stats.module';                     // 7. Business Analytics
 import { KitchenModule } from './kitchen/kitchen.module';               // 8. KDS & Production
-import { RecipesModule } from './recipes/recipes.module';
 import { BotModule } from './bot/bot.module';
 import { CashiersModule } from './cashiers/cashiers.module';           // 9. Cashiers Management
 import { ShiftsModule } from './shifts/shifts.module';                 // 10. Cash Shifts
@@ -43,14 +42,13 @@ import { AppService } from './app.service';
     AuthModule,
     UsersModule,
     InventoryModule,
-    RecipeEngineeringModule,
+    InventoryV2Module,
     ShippingModule,
     PaymentsModule,
     ProductsModule,
     StatsModule,
     SalesModule,
     KitchenModule,
-    RecipesModule,
     BotModule,
     CashiersModule,
     ShiftsModule,

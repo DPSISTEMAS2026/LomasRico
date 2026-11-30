@@ -40,24 +40,6 @@ export async function fetchCatalog() {
     return res.json();
 }
 
-export async function validateRecipe(
-    variantId: string,
-    modifiers: { selectedProteins?: string[], removedIngredients?: string[] }
-) {
-    const res = await fetch(`${API_URL}/recipe-engineering/validate`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ variantId, modifiers })
-    });
-
-    if (!res.ok) {
-        const error = await res.json();
-        throw new Error(error.message || 'Recipe validation failed');
-    }
-
-    return res.json();
-}
-
 export async function getShippingQuote(
     address: string,
     coordinates?: { lat: number; lng: number },

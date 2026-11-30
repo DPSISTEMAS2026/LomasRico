@@ -2,10 +2,19 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import {
-    ArrowLeft, Check, ChefHat, Eye, EyeOff, Layers, Loader2, Pencil, Plus, Search, Sparkles, Trash2, UtensilsCrossed,
+    ArrowLeft, Check, ChefHat, Eye, EyeOff, Layers, Loader2, Pencil, Plus, Search, Sparkles, Trash2, UtensilsCrossed, X,
 } from 'lucide-react';
 import { authFetch } from '../../../../services/authFetch';
 import { API_URL } from '../../../../services/api';
+import ModifierRecipeModal from './ModifierRecipeModal';
+import {
+    OptionConsumptionRow,
+    draftFromApiRule,
+    formatDraftBadge,
+    toApiRulePayload,
+    type InventoryLite,
+    type OptionConsumptionDraft,
+} from './OptionConsumptionEditor';
 import {
     MODIFIER_ROLE_LABEL,
     displayCategoryName,
@@ -329,8 +338,18 @@ function CreateWizard({
     const [minSel, setMinSel] = useState(1);
     const [maxSel, setMaxSel] = useState(1);
     const [pricesAreFinal, setPricesAreFinal] = useState(false);
+    const [inventory, setInventory] = useState<InventoryLite[]>([]);
+    const [invDrafts, setInvDrafts] = useState<Record<number, OptionConsumptionDraft>>({});
+    const [popupIdx, setPopupIdx] = useState<number | null>(null);
     const [saving, setSaving] = useState(false);
     const kind = CREATE_KINDS.find((k) => k.role === role);
+
+    useEffect(() => {
+        authFetch(`${API_URL}/inventory`)
+            .then((r) => (r.ok ? r.json() : []))
+            .then((data) => setInventory(Array.isArray(data) ? data : []))
+            .catch(() => setInventory([]));
+    }, []);
 
     const toggleProduct = (id: string) => {
         setSelectedIds((prev) => prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]);
@@ -338,10 +357,12 @@ function CreateWizard({
 
     const save = async () => {
         if (!role || !displayName.trim() || selectedIds.length === 0) return;
-        const cleanOpts = options.filter((o) => o.name.trim());
-        if (cleanOpts.length === 0) return;
+        const indexedCleanOpts = options
+            .map((o, idx) => ({ ...o, idx }))
+            .filter((o) => o.name.trim());
+        if (indexedCleanOpts.length === 0) return;
         const closedPrice = role === 'PORTION' && pricesAreFinal;
-        const maxSelections = closedPrice ? 1 : Math.max(1, Math.min(maxSel, cleanOpts.length));
+        const maxSelections = closedPrice ? 1 : Math.max(1, Math.min(maxSel, indexedCleanOpts.length));
         const minSelections = closedPrice ? 1 : Math.min(minSel, maxSelections);
         setSaving(true);
         try {
@@ -356,7 +377,7 @@ function CreateWizard({
                 showOnSalon,
                 priceIsFinal: closedPrice,
                 productIds: selectedIds,
-                options: cleanOpts.map((o) => ({ name: o.name.trim(), priceAdjustment: Number(o.price) || 0 })),
+                options: indexedCleanOpts.map((o) => ({ name: o.name.trim(), priceAdjustment: Number(o.price) || 0 })),
             };
             const res = await authFetch(`${API_URL}/modifiers/create-with-products`, {
                 method: 'POST',
@@ -365,6 +386,24 @@ function CreateWizard({
             });
             if (res.ok) {
                 const created = await res.json().catch(() => ({}));
+                const createdGroupId = created?.id;
+                const createdOpts: any[] = Array.isArray(created?.options) ? created.options : [];
+                if (createdGroupId && createdOpts.length > 0) {
+                    const entries = indexedCleanOpts
+                        .map((co, pos) => {
+                            const matchedOpt = createdOpts[pos] || createdOpts.find((x) => x.name === co.name.trim());
+                            const draft = invDrafts[co.idx];
+                            if (!matchedOpt || !draft || draft.mode === 'NONE') return null;
+                            return { optionId: matchedOpt.id, ...toApiRulePayload(draft) };
+                        })
+                        .filter(Boolean);
+                    if (entries.length > 0) {
+                        await authFetch(`${API_URL}/inventory-v2/modifier-group/${createdGroupId}/rules`, {
+                            method: 'PUT',
+                            body: JSON.stringify({ entries }),
+                        });
+                    }
+                }
                 await onSaved();
             } else {
                 const err = await res.json().catch(() => ({}));
@@ -458,24 +497,41 @@ function CreateWizard({
                     </label>
                     <div className="space-y-2">
                         <p className="text-xs font-black uppercase tracking-widest text-slate-800">Opciones</p>
-                        {options.map((opt, i) => (
-                            <div key={i} className="flex gap-2">
-                                <input
-                                    value={opt.name}
-                                    onChange={(e) => setOptions((prev) => prev.map((o, idx) => idx === i ? { ...o, name: e.target.value } : o))}
-                                    className="flex-1 p-3 bg-slate-50 rounded-xl font-bold outline-none"
-                                />
-                                <div className="w-28 relative">
-                                    <span className="absolute left-2 top-1/2 -translate-y-1/2 text-[10px] font-black text-slate-800">{role === 'PORTION' && pricesAreFinal ? '$' : '+$'}</span>
+                        {options.map((opt, i) => {
+                            const badge = formatDraftBadge(invDrafts[i], inventory);
+                            return (
+                                <div key={i} className="flex gap-2 items-center">
                                     <input
-                                        type="number"
-                                        value={opt.price}
-                                        onChange={(e) => setOptions((prev) => prev.map((o, idx) => idx === i ? { ...o, price: Number(e.target.value) } : o))}
-                                        className="w-full pl-7 p-3 bg-slate-50 rounded-xl font-bold text-center outline-none"
+                                        value={opt.name}
+                                        onChange={(e) => setOptions((prev) => prev.map((o, idx) => idx === i ? { ...o, name: e.target.value } : o))}
+                                        className="flex-1 p-3 bg-slate-50 rounded-xl font-bold outline-none"
                                     />
+                                    <div className="w-24 relative">
+                                        <span className="absolute left-2 top-1/2 -translate-y-1/2 text-[10px] font-black text-slate-800">{role === 'PORTION' && pricesAreFinal ? '$' : '+$'}</span>
+                                        <input
+                                            type="number"
+                                            value={opt.price}
+                                            onChange={(e) => setOptions((prev) => prev.map((o, idx) => idx === i ? { ...o, price: Number(e.target.value) } : o))}
+                                            className="w-full pl-6 p-3 bg-slate-50 rounded-xl font-bold text-center outline-none"
+                                        />
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={() => setPopupIdx(i)}
+                                        disabled={!opt.name.trim()}
+                                        className={`px-3 py-3 rounded-xl text-[10px] font-black uppercase flex items-center gap-1 shrink-0 border transition-all disabled:opacity-40 ${
+                                            badge
+                                                ? 'bg-orange-50 border-orange-200 text-orange-700'
+                                                : 'bg-slate-50 border-slate-200 text-slate-600 hover:border-orange-300'
+                                        }`}
+                                        title="Configurar descuento en bodega"
+                                    >
+                                        <ChefHat size={13} />
+                                        <span className="max-w-[90px] truncate">{badge || 'Bodega'}</span>
+                                    </button>
                                 </div>
-                            </div>
-                        ))}
+                            );
+                        })}
                         <button type="button" onClick={() => setOptions((prev) => [...prev, { name: '', price: 0 }])} className="text-[10px] font-black uppercase tracking-widest text-orange-500">
                             Agregar
                         </button>
@@ -528,6 +584,38 @@ function CreateWizard({
                             Crear
                         </button>
                     </div>
+
+                    {popupIdx !== null && options[popupIdx] && (
+                        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+                            <div className="bg-white rounded-3xl shadow-2xl w-full max-w-lg p-6 space-y-4">
+                                <div className="flex items-center justify-between">
+                                    <div>
+                                        <p className="text-[10px] font-black uppercase text-orange-500">{displayName || 'Modificador'}</p>
+                                        <h3 className="text-lg font-black italic uppercase text-slate-900">{options[popupIdx].name}</h3>
+                                    </div>
+                                    <button type="button" onClick={() => setPopupIdx(null)} className="p-2 rounded-xl hover:bg-slate-100">
+                                        <X size={18} />
+                                    </button>
+                                </div>
+                                <OptionConsumptionRow
+                                    optionName={options[popupIdx].name}
+                                    role={role || undefined}
+                                    draft={invDrafts[popupIdx] || { mode: 'NONE', items: [] }}
+                                    inventory={inventory}
+                                    onChange={(next) => setInvDrafts((prev) => ({ ...prev, [popupIdx]: next }))}
+                                />
+                                <div className="flex justify-end">
+                                    <button
+                                        type="button"
+                                        onClick={() => setPopupIdx(null)}
+                                        className="px-5 py-2 rounded-xl bg-orange-500 text-white text-xs font-black uppercase"
+                                    >
+                                        Listo
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    )}
                 </div>
             )}
         </div>
@@ -558,7 +646,63 @@ function ReviewGroupEditor({
     const [maxSel, setMaxSel] = useState(initialMax);
     const [saving, setSaving] = useState(false);
     const [togglingId, setTogglingId] = useState<string | null>(null);
+    const [openingOptIdx, setOpeningOptIdx] = useState<number | null>(null);
     const [error, setError] = useState<string | null>(null);
+    const [inventory, setInventory] = useState<InventoryLite[]>([]);
+    const [invDrafts, setInvDrafts] = useState<Record<string, OptionConsumptionDraft>>({});
+    const [modalOption, setModalOption] = useState<{ id: string; name: string; inventoryItemId?: string | null } | null>(null);
+    const currentRole = groupRole(group);
+
+    useEffect(() => {
+        if (!groupId) return;
+        Promise.all([
+            authFetch(`${API_URL}/inventory`).then((r) => (r.ok ? r.json() : [])),
+            authFetch(`${API_URL}/inventory-v2/modifier-group/${groupId}/rules`).then((r) => (r.ok ? r.json() : null)),
+        ])
+            .then(([inv, rulesData]) => {
+                setInventory(Array.isArray(inv) ? inv : []);
+                if (rulesData?.options) {
+                    const map: Record<string, OptionConsumptionDraft> = {};
+                    for (const o of rulesData.options) {
+                        map[o.id] = draftFromApiRule(o.rule, o.inventoryItemId, currentRole);
+                    }
+                    setInvDrafts(map);
+                }
+            })
+            .catch(() => { /* noop */ });
+    }, [groupId, currentRole]);
+
+    const openOptionModal = async (opt: { id?: string; name: string; price: number; isActive: boolean }, idx: number) => {
+        if (!opt.name.trim()) {
+            setError('Escribe primero el nombre de la opción.');
+            return;
+        }
+        setError(null);
+        if (opt.id) {
+            setModalOption({ id: opt.id, name: opt.name });
+            return;
+        }
+        setOpeningOptIdx(idx);
+        try {
+            const res = await authFetch(`${API_URL}/modifiers/groups/${groupId}/options`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    name: opt.name.trim(),
+                    priceAdjustment: Number(opt.price) || 0,
+                    isActive: opt.isActive !== false,
+                }),
+            });
+            if (!res.ok) throw new Error();
+            const created = await res.json();
+            setOptions((prev) => prev.map((o, i) => (i === idx ? { ...o, id: created.id } : o)));
+            setModalOption({ id: created.id, name: created.name || opt.name });
+        } catch {
+            setError('No se pudo crear la opción para configurarla.');
+        } finally {
+            setOpeningOptIdx(null);
+        }
+    };
 
     const toggleVisible = async (optionId: string | undefined, next: boolean) => {
         if (!optionId) {
@@ -678,54 +822,78 @@ function ReviewGroupEditor({
             <div className="space-y-2">
                 <div className="flex gap-2 text-[10px] font-black uppercase tracking-widest text-slate-800">
                     <span className="flex-1">Opción</span>
-                    <span className="w-28 text-center">Recargo $</span>
+                    <span className="w-24 text-center">Recargo $</span>
+                    <span className="w-28 text-center">Bodega</span>
                     <span className="w-8 text-center" title="Visible al cliente">Ver</span>
                     <span className="w-6" />
                 </div>
-                {options.map((opt, i) => (
-                    <div
-                        key={opt.id || `new-${i}`}
-                        className={`flex gap-2 items-center ${opt.isActive ? '' : 'opacity-50'}`}
-                    >
-                        <input
-                            value={opt.name}
-                            onChange={(e) => setOptions((prev) => prev.map((o, idx) => idx === i ? { ...o, name: e.target.value } : o))}
-                            className="flex-1 p-2 bg-white rounded-lg font-bold text-sm outline-none border border-slate-200"
-                        />
-                        <div className="w-28 relative">
-                            <span className="absolute left-2 top-1/2 -translate-y-1/2 text-[10px] font-black text-slate-800">+$</span>
+                {options.map((opt, i) => {
+                    const badge = opt.id ? formatDraftBadge(invDrafts[opt.id], inventory) : null;
+                    return (
+                        <div
+                            key={opt.id || `new-${i}`}
+                            className={`flex gap-2 items-center ${opt.isActive ? '' : 'opacity-50'}`}
+                        >
                             <input
-                                type="number"
-                                value={opt.price}
-                                onChange={(e) => setOptions((prev) => prev.map((o, idx) => idx === i ? { ...o, price: Number(e.target.value) } : o))}
-                                className="w-full pl-7 p-2 bg-white rounded-lg font-bold text-sm text-center outline-none border border-slate-200"
+                                value={opt.name}
+                                onChange={(e) => setOptions((prev) => prev.map((o, idx) => idx === i ? { ...o, name: e.target.value } : o))}
+                                className="flex-1 p-2 bg-white rounded-lg font-bold text-sm outline-none border border-slate-200 min-w-0"
                             />
+                            <div className="w-24 relative shrink-0">
+                                <span className="absolute left-2 top-1/2 -translate-y-1/2 text-[10px] font-black text-slate-800">+$</span>
+                                <input
+                                    type="number"
+                                    value={opt.price}
+                                    onChange={(e) => setOptions((prev) => prev.map((o, idx) => idx === i ? { ...o, price: Number(e.target.value) } : o))}
+                                    className="w-full pl-6 p-2 bg-white rounded-lg font-bold text-sm text-center outline-none border border-slate-200"
+                                />
+                            </div>
+                            <button
+                                type="button"
+                                disabled={openingOptIdx === i}
+                                onClick={() => void openOptionModal(opt, i)}
+                                className={`w-28 px-2 py-2 rounded-lg text-[10px] font-black uppercase flex items-center justify-center gap-1 border shrink-0 transition-all ${
+                                    badge
+                                        ? 'bg-orange-50 border-orange-200 text-orange-700'
+                                        : 'bg-white border-slate-200 text-slate-600 hover:border-orange-300'
+                                }`}
+                                title="Elegir insumo o receta que descuenta en bodega"
+                            >
+                                {openingOptIdx === i ? (
+                                    <Loader2 size={12} className="animate-spin" />
+                                ) : (
+                                    <>
+                                        <ChefHat size={12} className="shrink-0" />
+                                        <span className="truncate">{badge || 'Bodega'}</span>
+                                    </>
+                                )}
+                            </button>
+                            <button
+                                type="button"
+                                disabled={!!opt.id && togglingId === opt.id}
+                                onClick={() => void toggleVisible(opt.id, !opt.isActive)}
+                                className={`w-8 h-8 rounded-lg flex items-center justify-center border shrink-0 ${
+                                    opt.isActive
+                                        ? 'border-emerald-200 text-emerald-600 bg-emerald-50'
+                                        : 'border-slate-200 text-slate-400 bg-white'
+                                }`}
+                                title={opt.isActive ? 'Visible en el armado · clic para ocultar' : 'Oculta · clic para mostrar'}
+                            >
+                                {togglingId === opt.id
+                                    ? <Loader2 size={14} className="animate-spin" />
+                                    : opt.isActive ? <Eye size={14} /> : <EyeOff size={14} />}
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setOptions((prev) => prev.filter((_, idx) => idx !== i))}
+                                className="text-slate-300 hover:text-red-500 p-1 shrink-0"
+                                title="Eliminar del grupo"
+                            >
+                                <Trash2 size={14} />
+                            </button>
                         </div>
-                        <button
-                            type="button"
-                            disabled={!!opt.id && togglingId === opt.id}
-                            onClick={() => void toggleVisible(opt.id, !opt.isActive)}
-                            className={`w-8 h-8 rounded-lg flex items-center justify-center border ${
-                                opt.isActive
-                                    ? 'border-emerald-200 text-emerald-600 bg-emerald-50'
-                                    : 'border-slate-200 text-slate-400 bg-white'
-                            }`}
-                            title={opt.isActive ? 'Visible en el armado · clic para ocultar' : 'Oculta · clic para mostrar'}
-                        >
-                            {togglingId === opt.id
-                                ? <Loader2 size={14} className="animate-spin" />
-                                : opt.isActive ? <Eye size={14} /> : <EyeOff size={14} />}
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => setOptions((prev) => prev.filter((_, idx) => idx !== i))}
-                            className="text-slate-300 hover:text-red-500 p-1"
-                            title="Eliminar del grupo"
-                        >
-                            <Trash2 size={14} />
-                        </button>
-                    </div>
-                ))}
+                    );
+                })}
                 <button
                     type="button"
                     onClick={() => setOptions((prev) => [...prev, { name: '', price: 0, isActive: true }])}
@@ -741,6 +909,21 @@ function ReviewGroupEditor({
                 onChange={(mn, mx) => { setMinSel(mn); setMaxSel(mx); }}
             />
             {error && <p className="text-xs font-bold text-red-500">{error}</p>}
+            {modalOption && (
+                <ModifierRecipeModal
+                    option={modalOption}
+                    groupName={displayName}
+                    role={currentRole}
+                    inventory={inventory}
+                    onClose={() => setModalOption(null)}
+                    onSaved={(savedDraft) => {
+                        if (savedDraft) {
+                            setInvDrafts((prev) => ({ ...prev, [modalOption.id]: savedDraft }));
+                        }
+                        setModalOption(null);
+                    }}
+                />
+            )}
             <div className="flex gap-2">
                 <button type="button" onClick={onCancel} className="flex-1 py-2 rounded-lg bg-white border border-slate-200 font-black uppercase text-[10px] text-slate-800">Cancelar</button>
                 <button

@@ -1,4 +1,6 @@
 import { Module } from '@nestjs/common';
+import { AvailabilityModule } from '../availability/availability.module';
+import { InventoryV2Module } from '../inventory-v2/inventory-v2.module';
 import { PaymentsService } from './payments.service';
 import { PaymentsController } from './payments.controller';
 import { KitchenModule } from '../kitchen/kitchen.module';
@@ -9,7 +11,7 @@ import { TuuModule } from './tuu.module';
 import { StoreSettingsModule } from '../store-settings/store-settings.module';
 
 @Module({
-    imports: [KitchenModule, DatabaseModule, ShippingModule, MailModule, TuuModule, StoreSettingsModule],
+    imports: [KitchenModule, DatabaseModule, ShippingModule, MailModule, TuuModule, StoreSettingsModule, AvailabilityModule, InventoryV2Module],
     controllers: [PaymentsController],
     providers: [PaymentsService],
     exports: [PaymentsService],

@@ -1,7 +1,6 @@
-import { Injectable, Logger, NotFoundException, InternalServerErrorException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, InternalServerErrorException, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
-import { seedMasterRecipes } from '../recipe-engineering/master-recipes.seed';
-import { seedSellingRecipes } from '../recipe-engineering/selling-recipes.seed';
+import { convertToInventoryUnit } from '../inventory-v2/consumption-engine.service';
 import { INVENTORY_SEED } from './inventory.seed';
 
 @Injectable()
@@ -51,14 +50,19 @@ export class InventoryService {
             type: item.type,
             role: item.role,
             minStockThreshold: Number(item.minStockThreshold) || 0,
+            targetStock: Number(item.targetStock) || 0,
+            trackStock: item.trackStock === true,
+            supplier: item.supplier || '',
             isActive: item.isActive !== false,
+            lastLowStockAlertAt: item.lastLowStockAlertAt || null,
             productionRecipe: item.productionRecipe || undefined,
             recipe: item.productionRecipe || undefined // Alias for frontend
         };
     }
 
-    async findAll() {
+    async findAll(includeInactive = false) {
         const dbItems = await this.tryPrisma(() => (this.prisma as any).inventoryItem.findMany({
+            where: includeInactive ? undefined : { isActive: true },
             include: {
                 productionRecipe: {
                     include: {
@@ -100,16 +104,21 @@ export class InventoryService {
     }
 
     async create(data: any) {
-        const dbItem = await this.tryPrisma(() => (this.prisma as any).inventoryItem.create({
+        const category = String(data.category || 'GENERAL').trim().toUpperCase() || 'GENERAL';
+        const dbItem = await this.tryPrisma<any>(() => (this.prisma as any).inventoryItem.create({
             data: {
-                name: data.name,
+                name: String(data.name || '').trim(),
                 type: data.type || 'RAW',
                 unit: data.unit || 'UN',
-                category: data.category || 'GENERAL',
+                category,
                 currentStock: parseFloat(data.currentStock) || 0,
                 costPerUnit: parseFloat(data.costPerUnit) || 0,
                 role: data.role || 'BASE',
-                minStockThreshold: parseInt(data.minStockThreshold) || 10
+                minStockThreshold: data.minStockThreshold !== undefined ? (parseFloat(data.minStockThreshold) || 0) : 5,
+                targetStock: data.targetStock !== undefined ? (parseFloat(data.targetStock) || 0) : 0,
+                trackStock: data.trackStock === true,
+                supplier: data.supplier ? String(data.supplier).trim() : null,
+                isActive: true,
             }
         }));
 
@@ -117,30 +126,49 @@ export class InventoryService {
             throw new InternalServerErrorException('No se pudo crear el item en la base de datos');
         }
 
+        const initialCost = parseFloat(data.costPerUnit) || 0;
+        if (initialCost > 0) {
+            await this.tryPrisma(() => (this.prisma as any).stockMovement.create({
+                data: {
+                    inventoryItemId: dbItem.id,
+                    quantity: parseFloat(data.currentStock) || 0,
+                    unitCost: initialCost,
+                    reason: (parseFloat(data.currentStock) || 0) > 0 ? 'RESTOCK' : 'PRICE_UPDATE',
+                    note: `Precio inicial $${Math.round(initialCost).toLocaleString('es-CL')}`,
+                },
+            }));
+        }
+
         return this.mapToUi(dbItem);
     }
 
-    async update(id: string, data: any) {
-        // Leer stock ANTES de la actualización para poder calcular el delta
+    async update(id: string, data: any, options?: { skipMovement?: boolean }) {
+        // Leer stock y costo ANTES de la actualización
         let oldStock: number | null = null;
-        if (data.currentStock !== undefined) {
+        let oldCost: number | null = null;
+        if (!options?.skipMovement && (data.currentStock !== undefined || data.costPerUnit !== undefined)) {
             const oldItem: any = await this.tryPrisma(() => (this.prisma as any).inventoryItem.findUnique({
-                where: { id }, select: { currentStock: true }
+                where: { id }, select: { currentStock: true, costPerUnit: true }
             }));
             oldStock = oldItem?.currentStock ?? 0;
+            oldCost = oldItem?.costPerUnit ?? 0;
         }
 
         const dbResult = await this.tryPrisma(() => (this.prisma as any).inventoryItem.update({
             where: { id },
             data: {
-                name: data.name,
-                category: data.category,
+                name: data.name !== undefined ? String(data.name).trim() : undefined,
+                category: data.category !== undefined ? (String(data.category).trim().toUpperCase() || 'GENERAL') : undefined,
                 costPerUnit: data.costPerUnit !== undefined ? parseFloat(data.costPerUnit) : undefined,
                 currentStock: data.currentStock !== undefined ? parseFloat(data.currentStock) : undefined,
                 role: data.role,
                 type: data.type,
                 unit: data.unit,
-                minStockThreshold: data.minStockThreshold !== undefined ? parseInt(data.minStockThreshold) : undefined
+                minStockThreshold: data.minStockThreshold !== undefined ? parseFloat(data.minStockThreshold) : undefined,
+                targetStock: data.targetStock !== undefined ? parseFloat(data.targetStock) : undefined,
+                trackStock: data.trackStock !== undefined ? Boolean(data.trackStock) : undefined,
+                supplier: data.supplier !== undefined ? (String(data.supplier).trim() || null) : undefined,
+                isActive: data.isActive !== undefined ? Boolean(data.isActive) : undefined,
             },
             include: {
                 productionRecipe: {
@@ -158,14 +186,31 @@ export class InventoryService {
         }
 
         // Log movement if currentStock changed (registrar DELTA, no absoluto)
-        if (data.currentStock !== undefined && oldStock !== null) {
+        if (!options?.skipMovement && data.currentStock !== undefined && oldStock !== null) {
             const delta = parseFloat(data.currentStock) - oldStock;
             if (delta !== 0) {
                 await this.tryPrisma(() => (this.prisma as any).stockMovement.create({
                     data: {
                         inventoryItemId: id,
                         quantity: delta,
-                        reason: 'ADJUSTMENT'
+                        reason: 'ADJUSTMENT',
+                        note: data.note || 'Conteo / ajuste manual',
+                        actorName: data.actorName || null,
+                    }
+                }));
+            }
+        }
+
+        if (!options?.skipMovement && data.costPerUnit !== undefined && oldCost !== null) {
+            const newCost = parseFloat(data.costPerUnit) || 0;
+            if (newCost > 0 && Math.abs(newCost - oldCost) > 0.01) {
+                await this.tryPrisma(() => (this.prisma as any).stockMovement.create({
+                    data: {
+                        inventoryItemId: id,
+                        quantity: 0,
+                        unitCost: newCost,
+                        reason: 'PRICE_UPDATE',
+                        note: `Cambio costo $${Math.round(oldCost).toLocaleString('es-CL')} -> $${Math.round(newCost).toLocaleString('es-CL')}`,
                     }
                 }));
             }
@@ -174,7 +219,7 @@ export class InventoryService {
         return this.mapToUi(dbResult);
     }
 
-    async restock(id: string, quantity: number, unitCost: number) {
+    async restock(id: string, quantity: number, unitCost: number, meta?: { note?: string; actorName?: string }) {
         const item = await this.findOne(id);
         if (!item) throw new NotFoundException('Item no encontrado');
 
@@ -187,14 +232,16 @@ export class InventoryService {
         const updated = await this.update(id, {
             currentStock: newStock,
             costPerUnit: newCost
-        });
+        }, { skipMovement: true });
 
         await this.tryPrisma(() => (this.prisma as any).stockMovement.create({
             data: {
                 inventoryItemId: id,
                 quantity: quantity,
                 unitCost: unitCost > 0 ? unitCost : null,
-                reason: 'RESTOCK'
+                reason: 'RESTOCK',
+                note: meta?.note || (unitCost > 0 ? `Compra a $${Math.round(unitCost).toLocaleString('es-CL')}` : 'Reposición de stock'),
+                actorName: meta?.actorName || null,
             }
         }));
 
@@ -358,16 +405,6 @@ export class InventoryService {
             }
         }
 
-        // Logic to clear and rebuild recipes for consistency
-        try {
-            await (this.prisma as any).recipeItem.deleteMany({});
-            await (this.prisma as any).recipe.deleteMany({});
-            await seedMasterRecipes(this.prisma);
-            await seedSellingRecipes(this.prisma);
-        } catch (e) {
-            this.logger.error(`Error syncing recipes: ${e.message}`);
-        }
-
         return { success: true, seededCount: count };
     }
 
@@ -408,7 +445,7 @@ export class InventoryService {
                 inventoryItemId: id,
                 quantity: -quantity,
                 reason: `WASTE_${reason}`,
-                referenceId: note || undefined,
+                note: note || `Merma (${reason})`,
             },
         }));
 
@@ -451,46 +488,49 @@ export class InventoryService {
 
         const recipe = item.productionRecipe;
         const deductions: { name: string; qty: number; unit: string }[] = [];
-
-        // Descontar ingredientes base
-        for (const recipeItem of recipe.items) {
-            const totalQty = Number(recipeItem.quantity) * batches;
-            const ingredient = recipeItem.ingredient;
-
-            await this.tryPrisma(() => (this.prisma as any).inventoryItem.update({
-                where: { id: ingredient.id },
-                data: { currentStock: { decrement: totalQty } },
-            }));
-
-            await this.tryPrisma(() => (this.prisma as any).stockMovement.create({
-                data: {
-                    inventoryItemId: ingredient.id,
-                    quantity: -totalQty,
-                    reason: 'PRODUCTION',
-                    referenceId: `Producción de ${item.name} x${batches}`,
-                },
-            }));
-
-            deductions.push({ name: ingredient.name, qty: totalQty, unit: recipeItem.unit || ingredient.unit });
-        }
-
-        // Incrementar stock del item producido
-        const yieldPerBatch = Number(recipe.yield) || 1;
+        const yieldPerBatch = Number(recipe.baseWeight) || 1;
         const totalProduced = yieldPerBatch * batches;
 
-        await this.tryPrisma(() => (this.prisma as any).inventoryItem.update({
-            where: { id },
-            data: { currentStock: { increment: totalProduced } },
-        }));
+        await this.prisma.$transaction(async (tx: any) => {
+            // Descontar ingredientes base
+            for (const recipeItem of recipe.items) {
+                const totalQty = Number(recipeItem.quantity) * batches;
+                const ingredient = recipeItem.ingredient;
 
-        await this.tryPrisma(() => (this.prisma as any).stockMovement.create({
-            data: {
-                inventoryItemId: id,
-                quantity: totalProduced,
-                reason: 'PRODUCTION',
-                referenceId: `Producido: ${batches} batch(es)`,
-            },
-        }));
+                await tx.inventoryItem.update({
+                    where: { id: ingredient.id },
+                    data: { currentStock: { decrement: totalQty } },
+                });
+
+                await tx.stockMovement.create({
+                    data: {
+                        inventoryItemId: ingredient.id,
+                        quantity: -totalQty,
+                        reason: 'PRODUCTION',
+                        referenceId: item.id,
+                        note: `Insumo para producir ${item.name} (${totalProduced} ${item.unit})`,
+                    },
+                });
+
+                deductions.push({ name: ingredient.name, qty: totalQty, unit: ingredient.unit });
+            }
+
+            // Incrementar stock del item producido
+            await tx.inventoryItem.update({
+                where: { id },
+                data: { currentStock: { increment: totalProduced } },
+            });
+
+            await tx.stockMovement.create({
+                data: {
+                    inventoryItemId: id,
+                    quantity: totalProduced,
+                    reason: 'PRODUCTION',
+                    referenceId: item.id,
+                    note: `Producción: ${batches} lote(s) = +${totalProduced} ${item.unit}`,
+                },
+            });
+        });
 
         this.logger.log(`🏭 PRODUCCIÓN: ${item.name} x${batches} — +${totalProduced} ${item.unit}`);
 
@@ -502,6 +542,58 @@ export class InventoryService {
             unit: item.unit,
             ingredientsUsed: deductions,
         };
+    }
+
+    async savePreparationFormula(
+        id: string,
+        dto: { baseWeight?: number; items?: { ingredientId: string; quantity: number; unit?: string; role?: string }[] },
+    ) {
+        const item: any = await (this.prisma as any).inventoryItem.findUnique({ where: { id } });
+        if (!item) throw new NotFoundException('Preparación no encontrada');
+
+        const inputs = Array.isArray(dto.items) ? dto.items : [];
+        const ingIds = [...new Set(inputs.map((i) => i.ingredientId).filter(Boolean))];
+        const ingredients = ingIds.length
+            ? await (this.prisma as any).inventoryItem.findMany({ where: { id: { in: ingIds } } })
+            : [];
+        const byId = new Map<string, any>(ingredients.map((g: any) => [g.id, g]));
+
+        const preparedItems: { ingredientId: string; quantity: number; role: string }[] = [];
+        for (const row of inputs) {
+            const ing = byId.get(row.ingredientId);
+            if (!ing) throw new BadRequestException(`Ingrediente no encontrado: ${row.ingredientId}`);
+            const qty = convertToInventoryUnit(row.quantity, row.unit, ing.unit);
+            if (qty > 0) {
+                preparedItems.push({ ingredientId: ing.id, quantity: qty, role: row.role || 'BASE' });
+            }
+        }
+
+        const baseWeight = Math.max(0.01, Number(dto.baseWeight) || 1);
+
+        return (this.prisma as any).$transaction(async (tx: any) => {
+            let recipeId = item.productionRecipeId;
+            if (recipeId) {
+                await tx.recipe.update({ where: { id: recipeId }, data: { name: item.name, baseWeight } });
+                await tx.recipeItem.deleteMany({ where: { recipeId } });
+            } else {
+                const created = await tx.recipe.create({
+                    data: { name: item.name, baseWeight },
+                });
+                recipeId = created.id;
+                await tx.inventoryItem.update({
+                    where: { id: item.id },
+                    data: { productionRecipeId: recipeId, type: 'PREPARATION' },
+                });
+            }
+
+            if (preparedItems.length > 0) {
+                await tx.recipeItem.createMany({
+                    data: preparedItems.map((pi) => ({ ...pi, recipeId })),
+                });
+            }
+
+            return this.findOne(item.id);
+        });
     }
 
     // ─── HISTORIAL DE MOVIMIENTOS ────────────────────────────
@@ -516,21 +608,67 @@ export class InventoryService {
         return movements || [];
     }
 
+    async getPriceHistory(itemId: string, days: number = 30) {
+        const item = await this.findOne(itemId);
+        if (!item) throw new NotFoundException(`Item ${itemId} no encontrado`);
+        const since = new Date(Date.now() - Math.max(1, Math.min(365, days)) * 24 * 3600_000);
+        const rows = await this.tryPrisma<any[]>(() => (this.prisma as any).stockMovement.findMany({
+            where: {
+                inventoryItemId: itemId,
+                unitCost: { gt: 0 },
+                createdAt: { gte: since },
+            },
+            orderBy: { createdAt: 'asc' },
+            select: { id: true, unitCost: true, quantity: true, reason: true, note: true, createdAt: true },
+        }));
+
+        const points = (Array.isArray(rows) ? rows : []).map((r: any) => ({
+            id: r.id,
+            date: r.createdAt,
+            label: new Date(r.createdAt).toLocaleDateString('es-CL', { day: '2-digit', month: '2-digit' }),
+            unitCost: Number(r.unitCost),
+            reason: r.reason,
+            note: r.note || '',
+        }));
+
+        const currentCost = Number(item.costPerUnit) || 0;
+        const firstCost = points.length > 0 ? points[0].unitCost : currentCost;
+        const prevCost = points.length > 1 ? points[points.length - 2].unitCost : firstCost;
+        const lastCost = points.length > 0 ? points[points.length - 1].unitCost : currentCost;
+        const changePct = prevCost > 0 ? Math.round(((lastCost - prevCost) / prevCost) * 1000) / 10 : 0;
+
+        return {
+            itemId,
+            name: item.name,
+            unit: item.unit,
+            currentCost,
+            changePct,
+            points: points.length > 0
+                ? points
+                : (currentCost > 0
+                    ? [{ id: 'current', date: new Date().toISOString(), label: 'Hoy', unitCost: currentCost, reason: 'CURRENT', note: 'Costo actual' }]
+                    : []),
+        };
+    }
+
     async getAllMovements(limit: number = 100, reason?: string) {
         const where: any = {};
         if (reason) {
             where.reason = { startsWith: reason };
         }
 
-        const movements = await this.tryPrisma(() => (this.prisma as any).stockMovement.findMany({
+        const movements = await this.tryPrisma<any[]>(() => (this.prisma as any).stockMovement.findMany({
             where,
             include: {
-                inventoryItem: { select: { name: true, unit: true } },
+                item: { select: { name: true, unit: true } },
             },
             orderBy: { createdAt: 'desc' },
             take: limit,
         }));
 
-        return movements || [];
+        return (Array.isArray(movements) ? movements : []).map((m: any) => ({
+            ...m,
+            inventoryItem: m.item || null,
+        }));
     }
 }

@@ -1,18 +1,22 @@
 import EmbeddedPostgres from 'embedded-postgres';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const databaseDir = path.join(root, 'data', 'pg');
 
 const pg = new EmbeddedPostgres({
-  databaseDir: path.join(root, 'data', 'pg'),
+  databaseDir,
   user: 'postgres',
   password: 'postgres',
   port: 5432,
   persistent: true,
 });
 
-await pg.initialise();
+if (!fs.existsSync(path.join(databaseDir, 'PG_VERSION'))) {
+  await pg.initialise();
+}
 await pg.start();
 
 try {
