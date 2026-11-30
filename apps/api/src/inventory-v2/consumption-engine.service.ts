@@ -875,14 +875,15 @@ export class ConsumptionEngineService {
             }
         }
 
-        // 2. Proteínas seleccionadas cuando hay grupo PROTEIN + formato con peso (o regla ceviche)
+        // 2. Proteínas seleccionadas cuando hay grupo PROTEIN + formato con peso (o regla ceviche con peso base fijo)
         const proteinOptions = selectedOptions.filter((o: any) => {
             const gRole = resolveModifierRole(o.modifierGroup?.name, o.modifierGroup?.displayName, o.modifierGroup?.role);
             return gRole === 'PROTEIN';
         });
 
-        if (usesCevicheProteinRule && proteinOptions.length > 0 && (targetWeightGrams || targetProteinGrams)) {
-            const totalProteinG = targetProteinGrams ?? this.lookupProteinGrams(targetWeightGrams || 1000);
+        const effectiveProteinWeight = targetWeightGrams || (Number(baseRule?.weightGrams) || null);
+        if (usesCevicheProteinRule && proteinOptions.length > 0 && (effectiveProteinWeight || targetProteinGrams)) {
+            const totalProteinG = targetProteinGrams ?? this.lookupProteinGrams(effectiveProteinWeight || 1000);
             const withInv = proteinOptions.filter((p: any) => !!p.inventoryItem);
             const withoutInv = proteinOptions.filter((p: any) => !p.inventoryItem);
             for (const missing of withoutInv) {
@@ -890,7 +891,7 @@ export class ConsumptionEngineService {
             }
 
             if (withInv.length > 0) {
-                const weights = this.distributeProteins(withInv, targetWeightGrams || 1000, totalProteinG);
+                const weights = this.distributeProteins(withInv, effectiveProteinWeight || 1000, totalProteinG);
                 for (const [inv, grams] of weights) {
                     const qtyInUnit = convertToInventoryUnit(grams, 'G', inv.unit);
                     addAcc(inv, qtyInUnit * multiplier * lineQty, 'SIZE_PROTEIN');

@@ -570,20 +570,25 @@ export class InventoryService {
 
         const baseWeight = Math.max(0.01, Number(dto.baseWeight) || 1);
 
-        return (this.prisma as any).$transaction(async (tx: any) => {
-            let recipeId = item.productionRecipeId;
-            if (recipeId) {
+        await (this.prisma as any).$transaction(async (tx: any) => {
+            if (item.type !== 'PREPARATION') {
+                await tx.inventoryItem.update({
+                    where: { id: item.id },
+                    data: { type: 'PREPARATION' },
+                });
+            }
+
+            const existingRecipe = await tx.recipe.findUnique({ where: { outputItemId: item.id } });
+            let recipeId: string;
+            if (existingRecipe) {
+                recipeId = existingRecipe.id;
                 await tx.recipe.update({ where: { id: recipeId }, data: { name: item.name, baseWeight } });
                 await tx.recipeItem.deleteMany({ where: { recipeId } });
             } else {
                 const created = await tx.recipe.create({
-                    data: { name: item.name, baseWeight },
+                    data: { name: item.name, baseWeight, outputItemId: item.id },
                 });
                 recipeId = created.id;
-                await tx.inventoryItem.update({
-                    where: { id: item.id },
-                    data: { productionRecipeId: recipeId, type: 'PREPARATION' },
-                });
             }
 
             if (preparedItems.length > 0) {
@@ -591,9 +596,9 @@ export class InventoryService {
                     data: preparedItems.map((pi) => ({ ...pi, recipeId })),
                 });
             }
-
-            return this.findOne(item.id);
         });
+
+        return this.findOne(item.id);
     }
 
     // ─── HISTORIAL DE MOVIMIENTOS ────────────────────────────
