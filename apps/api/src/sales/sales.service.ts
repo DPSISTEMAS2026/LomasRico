@@ -640,9 +640,11 @@ export class SalesService {
                     }
 
                     this.availabilityService.invalidateCache();
+                    this.inventoryService.invalidateCache();
                 } else if (!strictInventory) {
                     this.logger.warn('Inventario en pausa — no se bloquea ni se descuenta stock');
                 }
+                this.consumptionEngine.invalidateReportCache();
 
                 // ✅ REGISTRAR EN FLUJO DE CAJA — TODOS LOS CANALES con turno activo
                 if (finalShiftId) {

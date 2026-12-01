@@ -98,107 +98,163 @@ function effectiveUnitCost(item: any): number {
     return 0;
 }
 
+const INVENTORY_COST_SELECT = {
+    id: true,
+    name: true,
+    unit: true,
+    role: true,
+    trackStock: true,
+    type: true,
+    costPerUnit: true,
+    productionRecipe: {
+        select: {
+            baseWeight: true,
+            items: {
+                select: {
+                    quantity: true,
+                    ingredient: { select: { costPerUnit: true } },
+                },
+            },
+        },
+    },
+};
+
 @Injectable()
 export class ConsumptionEngineService {
     private readonly logger = new Logger(ConsumptionEngineService.name);
+    private sheetsCache: { data: any[]; ts: number } | null = null;
+    private sheetsInflight: Promise<any[]> | null = null;
+    private reportCache = new Map<string, { data: any; ts: number }>();
+    private static readonly SHEETS_CACHE_TTL_MS = 60_000;
+    private static readonly REPORT_CACHE_TTL_MS = 45_000;
 
     constructor(private readonly prisma: PrismaService) {}
+
+    invalidateCache() {
+        this.sheetsCache = null;
+        this.reportCache.clear();
+    }
+
+    invalidateReportCache() {
+        this.reportCache.clear();
+    }
 
     /**
      * Lista todos los productos activos con su estado de ficha de consumo.
      */
     async listSheets() {
-        const products = await (this.prisma as any).sellingProduct.findMany({
-            where: { isActive: true },
-            orderBy: [{ category: 'asc' }, { sortOrder: 'asc' }, { name: 'asc' }],
-            include: {
-                recipe: {
-                    include: {
-                        items: {
-                            include: { ingredient: true },
-                        },
-                    },
-                },
-                productModifiers: {
-                    orderBy: { sortOrder: 'asc' },
-                    include: {
-                        modifierGroup: {
-                            include: {
-                                options: { where: { isActive: true }, orderBy: { sortOrder: 'asc' } },
+        const now = Date.now();
+        if (this.sheetsCache && (now - this.sheetsCache.ts) < ConsumptionEngineService.SHEETS_CACHE_TTL_MS) {
+            return this.sheetsCache.data;
+        }
+
+        if (!this.sheetsInflight) {
+            this.sheetsInflight = (async () => {
+                const [products, globalOptRules] = await Promise.all([
+                    (this.prisma as any).sellingProduct.findMany({
+                        where: { isActive: true },
+                        orderBy: [{ category: 'asc' }, { sortOrder: 'asc' }, { name: 'asc' }],
+                        select: {
+                            id: true,
+                            name: true,
+                            category: true,
+                            price: true,
+                            showOnWeb: true,
+                            imageUrl: true,
+                            productModifiers: {
+                                orderBy: { sortOrder: 'asc' },
+                                select: {
+                                    modifierGroup: {
+                                        select: {
+                                            name: true,
+                                            displayName: true,
+                                            role: true,
+                                            options: {
+                                                where: { isActive: true },
+                                                select: { id: true },
+                                            },
+                                        },
+                                    },
+                                },
                             },
-                        },
-                    },
-                },
-                consumptionRules: {
-                    include: {
-                        items: {
-                            include: {
-                                inventoryItem: {
-                                    include: {
-                                        productionRecipe: {
-                                            include: { items: { include: { ingredient: true } } },
+                            consumptionRules: {
+                                select: {
+                                    modifierOptionId: true,
+                                    kind: true,
+                                    weightGrams: true,
+                                    items: {
+                                        select: {
+                                            quantity: true,
+                                            inventoryItem: { select: INVENTORY_COST_SELECT },
                                         },
                                     },
                                 },
                             },
                         },
-                    },
-                },
-            },
-        });
+                    }),
+                    (this.prisma as any).consumptionRule.findMany({
+                        where: { sellingProductId: null, modifierOptionId: { not: null } },
+                        select: { modifierOptionId: true },
+                    }),
+                ]);
 
-        const globalOptRules: any[] = await (this.prisma as any).consumptionRule.findMany({
-            where: { sellingProductId: null, modifierOptionId: { not: null } },
-            select: { modifierOptionId: true },
-        });
-        const globalOptIds = new Set(globalOptRules.map((r) => r.modifierOptionId));
+                const globalOptIds = new Set((globalOptRules as any[]).map((r) => r.modifierOptionId));
 
-        return products.map((p: any) => {
-            const rules: any[] = p.consumptionRules || [];
-            const baseRule = rules.find((r) => !r.modifierOptionId);
-            const optionRules = rules.filter((r) => !!r.modifierOptionId);
-            const allOptions = (p.productModifiers || []).flatMap(
-                (pm: any) => pm.modifierGroup?.options || [],
-            );
-            const configuredOptIds = new Set(optionRules.map((r) => r.modifierOptionId));
-            const configuredOptions = allOptions.filter(
-                (o: any) => configuredOptIds.has(o.id) || globalOptIds.has(o.id),
-            ).length;
+                const mapped = products.map((p: any) => {
+                    const rules: any[] = p.consumptionRules || [];
+                    const baseRule = rules.find((r) => !r.modifierOptionId);
+                    const optionRules = rules.filter((r) => !!r.modifierOptionId);
+                    const allOptions = (p.productModifiers || []).flatMap(
+                        (pm: any) => pm.modifierGroup?.options || [],
+                    );
+                    const configuredOptIds = new Set(optionRules.map((r) => r.modifierOptionId));
+                    const configuredOptions = allOptions.filter(
+                        (o: any) => configuredOptIds.has(o.id) || globalOptIds.has(o.id),
+                    ).length;
 
-            const baseCost = (baseRule?.items || []).reduce(
-                (s: number, ri: any) => s + (Number(ri.quantity) || 0) * effectiveUnitCost(ri.inventoryItem),
-                0,
-            );
+                    const baseCost = (baseRule?.items || []).reduce(
+                        (s: number, ri: any) => s + (Number(ri.quantity) || 0) * effectiveUnitCost(ri.inventoryItem),
+                        0,
+                    );
 
-            let status: 'READY' | 'PARTIAL' | 'EMPTY' = 'EMPTY';
-            if (baseRule || configuredOptions > 0) {
-                status = (allOptions.length === 0 || configuredOptions >= allOptions.length || !!baseRule)
-                    ? (allOptions.length > 0 && configuredOptions === 0 ? 'PARTIAL' : 'READY')
-                    : 'PARTIAL';
-            }
+                    let status: 'READY' | 'PARTIAL' | 'EMPTY' = 'EMPTY';
+                    if (baseRule || configuredOptions > 0) {
+                        status = (allOptions.length === 0 || configuredOptions >= allOptions.length || !!baseRule)
+                            ? (allOptions.length > 0 && configuredOptions === 0 ? 'PARTIAL' : 'READY')
+                            : 'PARTIAL';
+                    }
 
-            const hasProteinGroup = (p.productModifiers || []).some((pm: any) => {
-                const g = pm.modifierGroup;
-                return g && resolveModifierRole(g.name, g.displayName, g.role) === 'PROTEIN';
+                    const hasProteinGroup = (p.productModifiers || []).some((pm: any) => {
+                        const g = pm.modifierGroup;
+                        return g && resolveModifierRole(g.name, g.displayName, g.role) === 'PROTEIN';
+                    });
+
+                    return {
+                        id: p.id,
+                        name: p.name,
+                        category: p.category || 'SIN CATEGORÍA',
+                        price: Number(p.price) || 0,
+                        showOnWeb: p.showOnWeb !== false,
+                        imageUrl: p.imageUrl || null,
+                        hasBaseRule: !!baseRule,
+                        baseItemsCount: baseRule?.items?.length || 0,
+                        baseWeightGrams: baseRule?.weightGrams || null,
+                        baseCost: Math.round(baseCost),
+                        usesCevicheRule: baseRule ? baseRule.kind === 'BASE_CEVICHE' : hasProteinGroup,
+                        totalOptions: allOptions.length,
+                        configuredOptions,
+                        status,
+                    };
+                });
+
+                this.sheetsCache = { data: mapped, ts: Date.now() };
+                return mapped;
+            })().finally(() => {
+                this.sheetsInflight = null;
             });
+        }
 
-            return {
-                id: p.id,
-                name: p.name,
-                category: p.category || 'SIN CATEGORÍA',
-                price: Number(p.price) || 0,
-                showOnWeb: p.showOnWeb !== false,
-                imageUrl: p.imageUrl || null,
-                hasBaseRule: !!baseRule,
-                baseItemsCount: baseRule?.items?.length || 0,
-                baseWeightGrams: baseRule?.weightGrams || null,
-                baseCost: Math.round(baseCost),
-                usesCevicheRule: baseRule ? baseRule.kind === 'BASE_CEVICHE' : hasProteinGroup,
-                totalOptions: allOptions.length,
-                configuredOptions,
-                status,
-            };
-        });
+        return this.sheetsInflight;
     }
 
     /**
@@ -515,6 +571,7 @@ export class ConsumptionEngineService {
             }
         });
 
+        this.invalidateCache();
         return this.getSheet(productId);
     }
 
@@ -540,6 +597,7 @@ export class ConsumptionEngineService {
             await (this.prisma as any).consumptionRule.deleteMany({
                 where: { sellingProductId: productId, modifierOptionId: optionId, channel },
             });
+            this.invalidateCache();
             return null;
         }
         const multiplier = Math.max(0.1, Number(dto.multiplier) || 1);
@@ -576,6 +634,9 @@ export class ConsumptionEngineService {
                 });
             }
 
+            return ruleId;
+        }).then((ruleId: any) => {
+            this.invalidateCache();
             return ruleId;
         });
     }
@@ -736,6 +797,7 @@ export class ConsumptionEngineService {
         const rule = await (this.prisma as any).consumptionRule.findUnique({ where: { id: ruleId } });
         if (!rule) throw new NotFoundException('Regla no encontrada');
         await (this.prisma as any).consumptionRule.delete({ where: { id: ruleId } });
+        this.invalidateCache();
         return { deleted: true, id: ruleId };
     }
 
@@ -749,6 +811,7 @@ export class ConsumptionEngineService {
             data: { inventoryItemId: inventoryItemId || null },
             include: { inventoryItem: { select: { id: true, name: true, unit: true, role: true } } },
         });
+        this.invalidateCache();
         return {
             id: updated.id,
             name: updated.name,
@@ -782,6 +845,20 @@ export class ConsumptionEngineService {
         return result;
     }
 
+    private extractSelectedOptionCounts(modifiers: any): Map<string, number> {
+        const selectedOptCounts = new Map<string, number>();
+        const dynamicSelections = modifiers?.dynamicSelections || [];
+        for (const sel of dynamicSelections) {
+            for (const opt of sel.selectedOptions || []) {
+                if (opt?.id) selectedOptCounts.set(opt.id, (selectedOptCounts.get(opt.id) || 0) + 1);
+            }
+            for (const optId of sel.selectedOptionIds || []) {
+                if (optId) selectedOptCounts.set(optId, (selectedOptCounts.get(optId) || 0) + 1);
+            }
+        }
+        return selectedOptCounts;
+    }
+
     /**
      * Motor determinístico V2: calcula exactamente qué insumos descuenta una línea de pedido.
      * Nunca lanza error ni corta una venta si falta alguna regla o proteína.
@@ -792,7 +869,6 @@ export class ConsumptionEngineService {
         channel?: string;
         modifiers?: any;
     }): Promise<ConsumptionResolution> {
-        const warnings: string[] = [];
         const lineQty = Math.max(1, Number(params.quantity) || 1);
         const channel = String(params.channel || 'ALL').toUpperCase();
 
@@ -800,24 +876,10 @@ export class ConsumptionEngineService {
             return { items: [], totalCost: 0, multiplierApplied: 1, warnings: ['Ítem sin producto asociado'], hasAnyRule: false };
         }
 
-        // Extraer IDs de opciones seleccionadas (soportando repeticiones de un mismo optionId)
-        const selectedOptCounts = new Map<string, number>();
-        const dynamicSelections = params.modifiers?.dynamicSelections || [];
-        for (const sel of dynamicSelections) {
-            for (const opt of sel.selectedOptions || []) {
-                if (opt?.id) selectedOptCounts.set(opt.id, (selectedOptCounts.get(opt.id) || 0) + 1);
-            }
-            for (const optId of sel.selectedOptionIds || []) {
-                if (optId) selectedOptCounts.set(optId, (selectedOptCounts.get(optId) || 0) + 1);
-            }
-        }
+        const selectedOptCounts = this.extractSelectedOptionCounts(params.modifiers);
         const selectedOptionIds = [...selectedOptCounts.keys()];
 
-        const [productMeta, rules, selectedOptions] = await Promise.all([
-            (this.prisma as any).sellingProduct.findUnique({
-                where: { id: params.sellingProductId },
-                select: { category: true },
-            }),
+        const [rules, selectedOptions] = await Promise.all([
             (this.prisma as any).consumptionRule.findMany({
                 where: {
                     OR: [
@@ -827,14 +889,19 @@ export class ConsumptionEngineService {
                             : []),
                     ],
                 },
-                include: {
+                select: {
+                    sellingProductId: true,
+                    modifierOptionId: true,
+                    kind: true,
+                    channel: true,
+                    weightGrams: true,
+                    proteinGrams: true,
+                    multiplier: true,
                     items: {
-                        include: {
-                            inventoryItem: {
-                                include: {
-                                    productionRecipe: { include: { items: { include: { ingredient: true } } } },
-                                },
-                            },
+                        select: {
+                            quantity: true,
+                            omitIfNoVeggies: true,
+                            inventoryItem: { select: INVENTORY_COST_SELECT },
                         },
                     },
                 },
@@ -842,17 +909,37 @@ export class ConsumptionEngineService {
             selectedOptionIds.length
                 ? (this.prisma as any).modifierOption.findMany({
                       where: { id: { in: selectedOptionIds } },
-                      include: {
-                          modifierGroup: true,
-                          inventoryItem: {
-                              include: {
-                                  productionRecipe: { include: { items: { include: { ingredient: true } } } },
-                              },
-                          },
+                      select: {
+                          id: true,
+                          name: true,
+                          modifierGroup: { select: { name: true, displayName: true, role: true } },
+                          inventoryItem: { select: INVENTORY_COST_SELECT },
                       },
                   })
                 : Promise.resolve([]),
         ]);
+
+        return this.computeLineConsumption({
+            sellingProductId: params.sellingProductId,
+            quantity: lineQty,
+            channel,
+            selectedOptCounts,
+            rules,
+            selectedOptions,
+        });
+    }
+
+    private computeLineConsumption(params: {
+        sellingProductId: string;
+        quantity: number;
+        channel: string;
+        selectedOptCounts: Map<string, number>;
+        rules: any[];
+        selectedOptions: any[];
+    }): ConsumptionResolution {
+        const { sellingProductId, channel, selectedOptCounts, rules, selectedOptions } = params;
+        const lineQty = Math.max(1, Number(params.quantity) || 1);
+        const warnings: string[] = [];
 
         if (!rules.length) {
             return { items: [], totalCost: 0, multiplierApplied: 1, warnings: ['Producto sin ficha de consumo V2 aún'], hasAnyRule: false };
@@ -865,8 +952,8 @@ export class ConsumptionEngineService {
         });
         const usesCevicheProteinRule = baseRule ? baseRule.kind === 'BASE_CEVICHE' : hasSelectedProtein;
         const pickOptionRule = (optId: string) =>
-            rules.find((r: any) => r.sellingProductId === params.sellingProductId && r.modifierOptionId === optId && r.channel === channel)
-            || rules.find((r: any) => r.sellingProductId === params.sellingProductId && r.modifierOptionId === optId && r.channel === 'ALL')
+            rules.find((r: any) => r.sellingProductId === sellingProductId && r.modifierOptionId === optId && r.channel === channel)
+            || rules.find((r: any) => r.sellingProductId === sellingProductId && r.modifierOptionId === optId && r.channel === 'ALL')
             || rules.find((r: any) => !r.sellingProductId && r.modifierOptionId === optId && r.channel === channel)
             || rules.find((r: any) => !r.sellingProductId && r.modifierOptionId === optId && r.channel === 'ALL');
 
@@ -1061,20 +1148,118 @@ export class ConsumptionEngineService {
             until = new Date(`${toStr}T23:59:59.999-03:00`);
         }
 
+        const cacheKey = `${fromStr}:${toStr}`;
+        const cachedReport = this.reportCache.get(cacheKey);
+        if (cachedReport && (Date.now() - cachedReport.ts) < ConsumptionEngineService.REPORT_CACHE_TTL_MS) {
+            return cachedReport.data;
+        }
+
         const sales = await (this.prisma as any).sale.findMany({
             where: {
                 status: { not: 'CANCELLED' },
                 paymentStatus: 'APPROVED',
                 createdAt: { gte: since, lte: until },
             },
-            include: {
+            select: {
+                channel: true,
                 items: {
-                    include: {
-                        sellingProduct: { select: { id: true, name: true, category: true } },
+                    select: {
+                        sellingProductId: true,
+                        quantity: true,
+                        modifiers: true,
+                        sellingProduct: { select: { name: true } },
                     },
                 },
             },
         });
+
+        const productIdSet = new Set<string>();
+        const optionIdSet = new Set<string>();
+        const parsedLines: {
+            productId: string;
+            productName: string;
+            quantity: number;
+            channel: string;
+            selectedOptCounts: Map<string, number>;
+        }[] = [];
+
+        let linesAnalyzed = 0;
+        for (const sale of sales) {
+            const saleChannel = String(sale.channel || 'ALL').toUpperCase();
+            for (const item of sale.items || []) {
+                linesAnalyzed++;
+                if (!item.sellingProductId) continue;
+                const selectedOptCounts = this.extractSelectedOptionCounts(item.modifiers);
+                productIdSet.add(item.sellingProductId);
+                for (const optId of selectedOptCounts.keys()) optionIdSet.add(optId);
+                parsedLines.push({
+                    productId: item.sellingProductId,
+                    productName: item.sellingProduct?.name || 'Producto',
+                    quantity: item.quantity,
+                    channel: saleChannel,
+                    selectedOptCounts,
+                });
+            }
+        }
+
+        const productIds = [...productIdSet];
+        const optionIds = [...optionIdSet];
+        const [allRules, allOptions] = productIds.length
+            ? await Promise.all([
+                  (this.prisma as any).consumptionRule.findMany({
+                      where: {
+                          OR: [
+                              { sellingProductId: { in: productIds } },
+                              ...(optionIds.length
+                                  ? [{ sellingProductId: null, modifierOptionId: { in: optionIds } }]
+                                  : []),
+                          ],
+                      },
+                      select: {
+                          sellingProductId: true,
+                          modifierOptionId: true,
+                          kind: true,
+                          channel: true,
+                          weightGrams: true,
+                          proteinGrams: true,
+                          multiplier: true,
+                          items: {
+                              select: {
+                                  quantity: true,
+                                  omitIfNoVeggies: true,
+                                  inventoryItem: { select: INVENTORY_COST_SELECT },
+                              },
+                          },
+                      },
+                  }),
+                  optionIds.length
+                      ? (this.prisma as any).modifierOption.findMany({
+                            where: { id: { in: optionIds } },
+                            select: {
+                                id: true,
+                                name: true,
+                                modifierGroup: { select: { name: true, displayName: true, role: true } },
+                                inventoryItem: { select: INVENTORY_COST_SELECT },
+                            },
+                        })
+                      : Promise.resolve([]),
+              ])
+            : [[], []];
+
+        const rulesByProduct = new Map<string, any[]>();
+        const globalRuleByOpt = new Map<string, any[]>();
+        for (const rule of allRules as any[]) {
+            if (rule.sellingProductId) {
+                const arr = rulesByProduct.get(rule.sellingProductId);
+                if (arr) arr.push(rule);
+                else rulesByProduct.set(rule.sellingProductId, [rule]);
+            } else if (rule.modifierOptionId) {
+                const arr = globalRuleByOpt.get(rule.modifierOptionId);
+                if (arr) arr.push(rule);
+                else globalRuleByOpt.set(rule.modifierOptionId, [rule]);
+            }
+        }
+        const optionById = new Map<string, any>((allOptions as any[]).map((o) => [o.id, o]));
 
         const aggregated = new Map<
             string,
@@ -1088,41 +1273,47 @@ export class ConsumptionEngineService {
             }
         >();
 
-        let linesAnalyzed = 0;
         let linesWithRule = 0;
 
-        for (const sale of sales) {
-            for (const item of sale.items || []) {
-                linesAnalyzed++;
-                if (!item.sellingProductId) continue;
-                const resolved = await this.resolveLineConsumption({
-                    sellingProductId: item.sellingProductId,
-                    quantity: item.quantity,
-                    channel: sale.channel,
-                    modifiers: item.modifiers,
-                });
-                if (!resolved.hasAnyRule) continue;
-                linesWithRule++;
+        for (const line of parsedLines) {
+            const productRules = rulesByProduct.get(line.productId) || [];
+            const lineRules = [...productRules];
+            const selectedOptions: any[] = [];
+            for (const optId of line.selectedOptCounts.keys()) {
+                const gRules = globalRuleByOpt.get(optId);
+                if (gRules) lineRules.push(...gRules);
+                const opt = optionById.get(optId);
+                if (opt) selectedOptions.push(opt);
+            }
 
-                const prodName = item.sellingProduct?.name || 'Producto';
-                for (const c of resolved.items) {
-                    const prev = aggregated.get(c.inventoryItemId);
-                    if (prev) {
-                        prev.totalConsumed += c.quantity;
-                        prev.estimatedCost += c.subtotal;
-                        prev.byProduct.set(prodName, (prev.byProduct.get(prodName) || 0) + c.quantity);
-                    } else {
-                        const byProduct = new Map<string, number>();
-                        byProduct.set(prodName, c.quantity);
-                        aggregated.set(c.inventoryItemId, {
-                            inventoryItemId: c.inventoryItemId,
-                            name: c.name,
-                            unit: c.unit,
-                            totalConsumed: c.quantity,
-                            estimatedCost: c.subtotal,
-                            byProduct,
-                        });
-                    }
+            const resolved = this.computeLineConsumption({
+                sellingProductId: line.productId,
+                quantity: line.quantity,
+                channel: line.channel,
+                selectedOptCounts: line.selectedOptCounts,
+                rules: lineRules,
+                selectedOptions,
+            });
+            if (!resolved.hasAnyRule) continue;
+            linesWithRule++;
+
+            for (const c of resolved.items) {
+                const prev = aggregated.get(c.inventoryItemId);
+                if (prev) {
+                    prev.totalConsumed += c.quantity;
+                    prev.estimatedCost += c.subtotal;
+                    prev.byProduct.set(line.productName, (prev.byProduct.get(line.productName) || 0) + c.quantity);
+                } else {
+                    const byProduct = new Map<string, number>();
+                    byProduct.set(line.productName, c.quantity);
+                    aggregated.set(c.inventoryItemId, {
+                        inventoryItemId: c.inventoryItemId,
+                        name: c.name,
+                        unit: c.unit,
+                        totalConsumed: c.quantity,
+                        estimatedCost: c.subtotal,
+                        byProduct,
+                    });
                 }
             }
         }
@@ -1154,7 +1345,7 @@ export class ConsumptionEngineService {
             })
             .sort((a, b) => b.estimatedCost - a.estimatedCost || b.totalConsumed - a.totalConsumed);
 
-        return {
+        const result = {
             from: fromStr,
             to: toStr,
             salesCount: sales.length,
@@ -1163,5 +1354,12 @@ export class ConsumptionEngineService {
             totalEstimatedCost: items.reduce((s, i) => s + i.estimatedCost, 0),
             items,
         };
+
+        if (this.reportCache.size >= 20) {
+            const firstKey = this.reportCache.keys().next().value;
+            if (firstKey !== undefined) this.reportCache.delete(firstKey);
+        }
+        this.reportCache.set(cacheKey, { data: result, ts: Date.now() });
+        return result;
     }
 }

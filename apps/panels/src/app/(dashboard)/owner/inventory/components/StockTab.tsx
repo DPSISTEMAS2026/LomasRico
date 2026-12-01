@@ -56,6 +56,8 @@ export type InventoryItemRow = {
 type Props = {
     items: InventoryItemRow[];
     onRefresh: () => Promise<void> | void;
+    onItemChange?: (updated: InventoryItemRow) => void;
+    onItemRemove?: (id: string) => void;
     openCreateTrigger?: number;
 };
 
@@ -78,7 +80,7 @@ const EMPTY_NEW_ITEM = {
     supplier: '',
 };
 
-export default function StockTab({ items, onRefresh }: Props) {
+export default function StockTab({ items, onRefresh, onItemChange, onItemRemove }: Props) {
     const [search, setSearch] = useState('');
     const [selectedCategory, setSelectedCategory] = useState('TODOS');
     const [onlyLow, setOnlyLow] = useState(false);
@@ -89,8 +91,6 @@ export default function StockTab({ items, onRefresh }: Props) {
     const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
     const [showCreate, setShowCreate] = useState(false);
-    const [catalogItems, setCatalogItems] = useState<InventoryItemRow[]>([]);
-    const [loadingCatalog, setLoadingCatalog] = useState(false);
     const [newItem, setNewItem] = useState(EMPTY_NEW_ITEM);
 
     const [editItem, setEditItem] = useState<InventoryItemRow | null>(null);
@@ -165,35 +165,36 @@ export default function StockTab({ items, onRefresh }: Props) {
 
     const existingSuggestions = useMemo(() => {
         const q = newItem.name.trim().toLowerCase();
-        const source = catalogItems.length > 0 ? catalogItems : items;
-        const archived = source.filter((x) => x.isActive === false);
-        const pool = q ? source : archived;
+        const archived = items.filter((x) => x.isActive === false);
+        const pool = q ? items : archived;
         return pool
             .filter((x) => !q || x.name.toLowerCase().includes(q) || (x.category || '').toLowerCase().includes(q))
             .slice(0, 8);
-    }, [newItem.name, catalogItems, items]);
+    }, [newItem.name, items]);
 
     const showMsg = (ok: boolean, text: string) => {
         setFeedback({ ok, text });
         setTimeout(() => setFeedback(null), 4000);
     };
 
-    const openCreateModal = async () => {
+    const syncUpdatedItem = async (res: Response) => {
+        const updated = await res.json().catch(() => null);
+        if (updated?.id && onItemChange) {
+            onItemChange(updated);
+        } else {
+            await onRefresh();
+        }
+    };
+
+    const openCreateModal = () => {
         setNewItem(EMPTY_NEW_ITEM);
         setShowCreate(true);
-        setLoadingCatalog(true);
-        try {
-            const res = await authFetch(`${API_URL}/inventory?includeInactive=true`);
-            if (res.ok) setCatalogItems(await res.json());
-        } catch {
-            // noop
-        } finally {
-            setLoadingCatalog(false);
-        }
     };
 
     const toggleActive = async (item: InventoryItemRow) => {
         const nextActive = item.isActive === false;
+        setExpandedMoreId(null);
+        onItemChange?.({ ...item, isActive: nextActive });
         setSaving(true);
         try {
             const res = await authFetch(`${API_URL}/inventory/${item.id}`, {
@@ -201,10 +202,10 @@ export default function StockTab({ items, onRefresh }: Props) {
                 body: JSON.stringify({ isActive: nextActive }),
             });
             if (!res.ok) throw new Error();
-            setExpandedMoreId(null);
-            await onRefresh();
+            await syncUpdatedItem(res);
             showMsg(true, nextActive ? `${item.name} activado` : `${item.name} desactivado`);
         } catch {
+            onItemChange?.(item);
             showMsg(false, 'No se pudo cambiar el estado del insumo');
         } finally {
             setSaving(false);
@@ -220,7 +221,7 @@ export default function StockTab({ items, onRefresh }: Props) {
             });
             if (!res.ok) throw new Error();
             setShowCreate(false);
-            await onRefresh();
+            await syncUpdatedItem(res);
             showMsg(true, `${existing.name} reactivado en bodega`);
         } catch {
             showMsg(false, 'No se pudo reactivar el insumo');
@@ -230,14 +231,17 @@ export default function StockTab({ items, onRefresh }: Props) {
     };
 
     const toggleTrack = async (item: InventoryItemRow) => {
+        const nextTrack = !item.trackStock;
+        onItemChange?.({ ...item, trackStock: nextTrack });
         try {
             const res = await authFetch(`${API_URL}/inventory/${item.id}`, {
                 method: 'PATCH',
-                body: JSON.stringify({ trackStock: !item.trackStock }),
+                body: JSON.stringify({ trackStock: nextTrack }),
             });
             if (!res.ok) throw new Error();
-            await onRefresh();
+            await syncUpdatedItem(res);
         } catch {
+            onItemChange?.(item);
             showMsg(false, 'No se pudo actualizar el control de stock');
         }
     };
@@ -292,7 +296,7 @@ export default function StockTab({ items, onRefresh }: Props) {
             if (!res.ok) throw new Error('Error al crear');
             setShowCreate(false);
             setNewItem(EMPTY_NEW_ITEM);
-            await onRefresh();
+            await syncUpdatedItem(res);
             showMsg(true, 'Insumo creado en bodega');
         } catch {
             showMsg(false, 'No se pudo crear el insumo');
@@ -322,7 +326,7 @@ export default function StockTab({ items, onRefresh }: Props) {
             });
             if (!res.ok) throw new Error();
             setEditItem(null);
-            await onRefresh();
+            await syncUpdatedItem(res);
             showMsg(true, 'Insumo actualizado');
         } catch {
             showMsg(false, 'No se pudo guardar');
@@ -380,7 +384,7 @@ export default function StockTab({ items, onRefresh }: Props) {
             if (!res.ok) throw new Error();
             setRestockItem(null);
             setRestockForm({ mode: 'UNIT', quantity: '', unitCost: '', yieldPct: '100', packCount: '1', packWeight: '', packPrice: '', note: '' });
-            await onRefresh();
+            await syncUpdatedItem(res);
             showMsg(true, `+${usefulQty} ${restockItem.unit} agregados a ${restockItem.name}`);
         } catch {
             showMsg(false, 'No se pudo registrar la compra');
@@ -404,7 +408,7 @@ export default function StockTab({ items, onRefresh }: Props) {
             });
             if (!res.ok) throw new Error();
             setAdjustItem(null);
-            await onRefresh();
+            await syncUpdatedItem(res);
             showMsg(true, `Stock de ${adjustItem.name} ajustado a ${val} ${adjustItem.unit}`);
         } catch {
             showMsg(false, 'No se pudo ajustar el stock');
@@ -424,10 +428,16 @@ export default function StockTab({ items, onRefresh }: Props) {
                 body: JSON.stringify({ quantity: qty, reason: wasteForm.reason, note: wasteForm.note.trim() }),
             });
             if (!res.ok) throw new Error();
+            const wasteData = await res.json().catch(() => null);
+            const targetWaste = wasteItem;
             setWasteItem(null);
             setWasteForm({ quantity: '', reason: 'EXPIRED', note: '' });
-            await onRefresh();
-            showMsg(true, `Merma registrada en ${wasteItem.name}`);
+            if (typeof wasteData?.newStock === 'number' && onItemChange) {
+                onItemChange({ ...targetWaste, currentStock: wasteData.newStock });
+            } else {
+                await onRefresh();
+            }
+            showMsg(true, `Merma registrada en ${targetWaste.name}`);
         } catch {
             showMsg(false, 'No se pudo registrar la merma');
         } finally {
@@ -441,7 +451,8 @@ export default function StockTab({ items, onRefresh }: Props) {
             const res = await authFetch(`${API_URL}/inventory/${item.id}`, { method: 'DELETE' });
             if (!res.ok) throw new Error();
             setExpandedMoreId(null);
-            await onRefresh();
+            if (onItemRemove) onItemRemove(item.id);
+            else await onRefresh();
             showMsg(true, 'Insumo eliminado');
         } catch {
             showMsg(false, 'No se pudo eliminar (puede estar en uso)');
@@ -793,14 +804,12 @@ export default function StockTab({ items, onRefresh }: Props) {
                                         className="mt-1 w-full p-3 bg-slate-50 rounded-xl font-bold text-sm outline-none border border-slate-200 focus:border-orange-500"
                                     />
                                 </label>
-                                {(loadingCatalog || existingSuggestions.length > 0) && (
+                                {existingSuggestions.length > 0 && (
                                     <div className="mt-2 bg-slate-50 border border-slate-200 rounded-2xl p-2 space-y-1 max-h-40 overflow-y-auto">
                                         <p className="px-2 text-[9px] font-black uppercase tracking-widest text-slate-400">
-                                            {loadingCatalog
-                                                ? 'Cargando catálogo...'
-                                                : newItem.name.trim()
-                                                  ? 'Existentes / desactivados'
-                                                  : 'Desactivados disponibles'}
+                                            {newItem.name.trim()
+                                                ? 'Existentes / desactivados'
+                                                : 'Desactivados disponibles'}
                                         </p>
                                         {existingSuggestions.map((m) => (
                                             <div key={m.id} className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-xl hover:bg-white text-xs">

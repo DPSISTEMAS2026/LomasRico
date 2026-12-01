@@ -6,8 +6,15 @@ import { INVENTORY_SEED } from './inventory.seed';
 @Injectable()
 export class InventoryService {
     private readonly logger = new Logger(InventoryService.name);
+    private cacheAll: { data: any[]; ts: number } | null = null;
+    private inflightAll: Promise<any[]> | null = null;
+    private static readonly CACHE_TTL_MS = 30_000;
 
     constructor(private prisma: PrismaService) { }
+
+    invalidateCache() {
+        this.cacheAll = null;
+    }
 
     private async tryPrisma<T>(fn: () => Promise<T>): Promise<T | null> {
         try {
@@ -56,30 +63,85 @@ export class InventoryService {
             isActive: item.isActive !== false,
             lastLowStockAlertAt: item.lastLowStockAlertAt || null,
             productionRecipe: item.productionRecipe || undefined,
-            recipe: item.productionRecipe || undefined // Alias for frontend
         };
     }
 
     async findAll(includeInactive = false) {
-        const dbItems = await this.tryPrisma(() => (this.prisma as any).inventoryItem.findMany({
-            where: includeInactive ? undefined : { isActive: true },
-            include: {
-                productionRecipe: {
-                    include: {
-                        items: {
-                            include: { ingredient: true }
-                        }
-                    }
-                }
-            },
-            orderBy: { name: 'asc' }
-        }));
-
-        if (!dbItems || !Array.isArray(dbItems)) {
-            throw new InternalServerErrorException('Error al conectar con la base de datos');
+        const now = Date.now();
+        if (this.cacheAll && (now - this.cacheAll.ts) < InventoryService.CACHE_TTL_MS) {
+            return includeInactive ? this.cacheAll.data : this.cacheAll.data.filter((i: any) => i.isActive);
         }
 
-        return (dbItems as any[]).map((item: any) => this.mapToUi(item));
+        if (!this.inflightAll) {
+            this.inflightAll = (async () => {
+                const result = await this.tryPrisma(async () => {
+                    const [dbItems, prodRecipes] = await Promise.all([
+                        (this.prisma as any).inventoryItem.findMany({
+                            select: {
+                                id: true,
+                                name: true,
+                                category: true,
+                                currentStock: true,
+                                unit: true,
+                                costPerUnit: true,
+                                type: true,
+                                role: true,
+                                minStockThreshold: true,
+                                targetStock: true,
+                                trackStock: true,
+                                supplier: true,
+                                isActive: true,
+                                lastLowStockAlertAt: true,
+                            },
+                            orderBy: { name: 'asc' },
+                        }),
+                        (this.prisma as any).recipe.findMany({
+                            where: { outputItemId: { not: null } },
+                            select: {
+                                id: true,
+                                name: true,
+                                baseWeight: true,
+                                outputItemId: true,
+                                items: {
+                                    select: {
+                                        id: true,
+                                        quantity: true,
+                                        ingredientId: true,
+                                        ingredient: {
+                                            select: { id: true, name: true, unit: true, costPerUnit: true },
+                                        },
+                                    },
+                                },
+                            },
+                        }),
+                    ]);
+
+                    const recipeByOutput = new Map<string, any>();
+                    for (const rec of prodRecipes || []) {
+                        if (rec.outputItemId) recipeByOutput.set(rec.outputItemId, rec);
+                    }
+
+                    return (dbItems || []).map((item: any) =>
+                        this.mapToUi({
+                            ...item,
+                            productionRecipe: recipeByOutput.get(item.id),
+                        }),
+                    );
+                });
+
+                if (!result || !Array.isArray(result)) {
+                    throw new InternalServerErrorException('Error al conectar con la base de datos');
+                }
+
+                this.cacheAll = { data: result, ts: Date.now() };
+                return result;
+            })().finally(() => {
+                this.inflightAll = null;
+            });
+        }
+
+        const all = await this.inflightAll;
+        return includeInactive ? all : all.filter((i: any) => i.isActive);
     }
 
     async findOne(id: string) {
@@ -142,6 +204,7 @@ export class InventoryService {
             }));
         }
 
+        this.invalidateCache();
         return this.mapToUi(dbItem);
     }
 
@@ -219,6 +282,7 @@ export class InventoryService {
             }
         }
 
+        this.invalidateCache();
         return this.mapToUi(dbResult);
     }
 
@@ -297,6 +361,7 @@ export class InventoryService {
 
         this.logger.log(`📝 CATEGORÍA RENOMBRADA: "${oldName}" → "${normalized}" — ${(result as any).count} items actualizados`);
 
+        this.invalidateCache();
         return { success: true, oldName, newName: normalized, itemsUpdated: (result as any).count };
     }
 
@@ -329,6 +394,7 @@ export class InventoryService {
             this.logger.log(`📦 CATEGORÍA ELIMINADA: "${name}" — ${count} items reasignados a GENERAL`);
         }
 
+        this.invalidateCache();
         return { success: true, category: name, action, itemsAffected: count };
     }
 
@@ -373,6 +439,7 @@ export class InventoryService {
             });
 
             this.logger.warn(`🗑️ ITEM ELIMINADO: "${(item as any).name}" (${id})`);
+            this.invalidateCache();
             return { success: true };
         } catch (e) {
             this.logger.error(`Error al eliminar item ${id}: ${e.message}`);
@@ -418,6 +485,7 @@ export class InventoryService {
             }
         }
 
+        this.invalidateCache();
         return { success: true, seededCount: count };
     }
 
@@ -467,6 +535,7 @@ export class InventoryService {
 
         this.logger.warn(`🗑️ MERMA: ${item.name} — ${qty} ${item.unit} (${reason}) — Pérdida: $${Math.round(wasteCost)}`);
 
+        this.invalidateCache();
         return {
             success: true,
             item: item.name,
@@ -558,6 +627,7 @@ export class InventoryService {
 
         this.logger.log(`🏭 PRODUCCIÓN: ${item.name} x${batchCount} — +${totalProduced} ${item.unit}`);
 
+        this.invalidateCache();
         return {
             success: true,
             produced: item.name,
@@ -625,6 +695,7 @@ export class InventoryService {
             }
         });
 
+        this.invalidateCache();
         return this.findOne(item.id);
     }
 

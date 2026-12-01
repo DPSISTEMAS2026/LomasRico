@@ -32,24 +32,36 @@ const TABS: { key: TabKey; short: string; full: string; icon: any }[] = [
 
 export default function InventoryModulePage() {
     const [tab, setTab] = useState<TabKey>('stock');
+    const [visitedTabs, setVisitedTabs] = useState<Set<TabKey>>(() => new Set(['stock']));
     const [initialProductId, setInitialProductId] = useState<string | null>(null);
     const [items, setItems] = useState<InventoryItemRow[]>([]);
     const [loading, setLoading] = useState(true);
     const [loadError, setLoadError] = useState<{ status: number; message: string } | null>(null);
+
+    const selectTab = useCallback((nextTab: TabKey) => {
+        setTab(nextTab);
+        setVisitedTabs((prev) => {
+            if (prev.has(nextTab)) return prev;
+            const next = new Set(prev);
+            next.add(nextTab);
+            return next;
+        });
+    }, []);
 
     useEffect(() => {
         if (typeof window === 'undefined') return;
         const params = new URLSearchParams(window.location.search);
         const t = params.get('tab') as TabKey | null;
         const pid = params.get('productId');
-        if (t && TABS.some((x) => x.key === t)) setTab(t);
+        if (t && TABS.some((x) => x.key === t)) selectTab(t);
         if (pid) {
-            setTab('sheets');
+            selectTab('sheets');
             setInitialProductId(pid);
         }
-    }, []);
+    }, [selectTab]);
 
     const loadInventory = useCallback(async () => {
+        setLoading(true);
         setLoadError(null);
         try {
             const res = await authFetch(`${API_URL}/inventory?includeInactive=true`, { cache: 'no-store' });
@@ -68,6 +80,19 @@ export default function InventoryModulePage() {
         } finally {
             setLoading(false);
         }
+    }, []);
+
+    const upsertItem = useCallback((updated: InventoryItemRow) => {
+        if (!updated?.id) return;
+        setItems((prev) => {
+            const exists = prev.some((i) => i.id === updated.id);
+            if (exists) return prev.map((i) => (i.id === updated.id ? { ...i, ...updated } : i));
+            return [...prev, updated].sort((a, b) => a.name.localeCompare(b.name, 'es'));
+        });
+    }, []);
+
+    const removeItem = useCallback((id: string) => {
+        setItems((prev) => prev.filter((i) => i.id !== id));
     }, []);
 
     useEffect(() => {
@@ -173,7 +198,7 @@ export default function InventoryModulePage() {
                         <button
                             key={t.key}
                             type="button"
-                            onClick={() => setTab(t.key)}
+                            onClick={() => selectTab(t.key)}
                             className={`shrink-0 whitespace-nowrap py-2.5 px-3.5 md:px-2 rounded-xl font-black uppercase italic text-[11px] md:text-xs tracking-tight flex items-center justify-center gap-1.5 transition-all ${
                                 active ? 'bg-slate-900 text-white shadow-md' : 'text-slate-700 hover:bg-white/60'
                             }`}
@@ -193,11 +218,29 @@ export default function InventoryModulePage() {
                 </div>
             ) : (
                 <>
-                    {tab === 'stock' && <StockTab items={items} onRefresh={loadInventory} />}
-                    {tab === 'production' && <ProductionTab items={activeItems} onRefresh={loadInventory} />}
-                    {tab === 'consumption' && <ConsumptionTab />}
-                    {tab === 'alerts' && <AlertsTab />}
-                    {tab === 'sheets' && <SheetsTab inventory={activeItems} onInventoryRefresh={loadInventory} initialProductId={initialProductId} />}
+                    <div className={tab === 'stock' ? 'block' : 'hidden'}>
+                        <StockTab items={items} onRefresh={loadInventory} onItemChange={upsertItem} onItemRemove={removeItem} />
+                    </div>
+                    {visitedTabs.has('production') && (
+                        <div className={tab === 'production' ? 'block' : 'hidden'}>
+                            <ProductionTab items={activeItems} onRefresh={loadInventory} />
+                        </div>
+                    )}
+                    {visitedTabs.has('consumption') && (
+                        <div className={tab === 'consumption' ? 'block' : 'hidden'}>
+                            <ConsumptionTab />
+                        </div>
+                    )}
+                    {visitedTabs.has('alerts') && (
+                        <div className={tab === 'alerts' ? 'block' : 'hidden'}>
+                            <AlertsTab />
+                        </div>
+                    )}
+                    {visitedTabs.has('sheets') && (
+                        <div className={tab === 'sheets' ? 'block' : 'hidden'}>
+                            <SheetsTab inventory={activeItems} onInventoryRefresh={loadInventory} initialProductId={initialProductId} />
+                        </div>
+                    )}
                 </>
             )}
         </div>
