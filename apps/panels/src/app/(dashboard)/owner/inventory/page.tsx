@@ -24,10 +24,10 @@ type TabKey = 'stock' | 'sheets' | 'production' | 'consumption' | 'alerts';
 
 const TABS: { key: TabKey; short: string; full: string; icon: any }[] = [
     { key: 'stock', short: 'Insumos', full: 'Insumos', icon: Package },
-    { key: 'sheets', short: 'Recetas', full: 'Recetas', icon: ChefHat },
     { key: 'production', short: 'Salsas', full: 'Salsas y Prep.', icon: Factory },
     { key: 'consumption', short: 'Consumo', full: 'Consumo', icon: BarChart3 },
     { key: 'alerts', short: 'Avisos', full: 'Avisos', icon: Bell },
+    { key: 'sheets', short: 'Recetas', full: 'Recetas', icon: ChefHat },
 ];
 
 export default function InventoryModulePage() {
@@ -52,7 +52,7 @@ export default function InventoryModulePage() {
     const loadInventory = useCallback(async () => {
         setLoadError(null);
         try {
-            const res = await authFetch(`${API_URL}/inventory`, { cache: 'no-store' });
+            const res = await authFetch(`${API_URL}/inventory?includeInactive=true`, { cache: 'no-store' });
             if (res.ok) {
                 setItems(await res.json());
             } else {
@@ -74,26 +74,28 @@ export default function InventoryModulePage() {
         void loadInventory();
     }, [loadInventory]);
 
+    const activeItems = useMemo(() => items.filter((i) => i.isActive !== false), [items]);
+
     const kpis = useMemo(() => {
-        const total = items.length;
-        const tracked = items.filter((i) => i.trackStock).length;
-        const lowOrOut = items.filter(
+        const total = activeItems.length;
+        const tracked = activeItems.filter((i) => i.trackStock).length;
+        const lowOrOut = activeItems.filter(
             (i) => i.trackStock && (i.currentStock <= 0 || (i.minStockThreshold > 0 && i.currentStock <= i.minStockThreshold)),
         ).length;
-        const totalValue = items.reduce(
+        const totalValue = activeItems.reduce(
             (sum, i) => sum + Math.max(0, Number(i.currentStock) || 0) * (Number(i.costPerUnit) || 0),
             0,
         );
         return { total, tracked, lowOrOut, totalValue };
-    }, [items]);
+    }, [activeItems]);
 
     return (
-        <div className="space-y-4 md:space-y-6 animate-in fade-in duration-500 pb-12 min-w-0">
+        <div className="space-y-4 md:space-y-5 animate-in fade-in duration-500 pb-12 min-w-0 overflow-x-hidden">
             {/* Header */}
-            <header className="flex flex-wrap items-center justify-between gap-3">
+            <header className="flex items-center justify-between gap-3">
                 <div className="min-w-0 pl-14 lg:pl-0">
                     <h1 className="text-3xl md:text-5xl font-black italic tracking-tighter uppercase leading-none text-slate-900 flex items-center gap-3">
-                        <ClipboardList className="text-orange-500 shrink-0 hidden sm:inline" size={36} />
+                        <ClipboardList className="text-orange-500 shrink-0 hidden sm:inline" size={34} />
                         Inventario
                     </h1>
                 </div>
@@ -101,16 +103,15 @@ export default function InventoryModulePage() {
                 <button
                     type="button"
                     onClick={() => void loadInventory()}
-                    className="p-3 rounded-2xl bg-white border border-slate-100 text-slate-800 hover:text-orange-500 shadow-sm"
+                    className="p-2.5 sm:p-3 rounded-2xl bg-white border border-slate-100 text-slate-800 hover:text-orange-500 shadow-sm shrink-0"
                     title="Actualizar"
                 >
                     <RefreshCw size={18} className={loading ? 'animate-spin' : ''} />
                 </button>
             </header>
 
-            {/* Error de carga / sesión vencida */}
             {loadError && (
-                <div className="bg-red-50 border border-red-200 rounded-3xl p-5 flex flex-wrap items-center justify-between gap-3">
+                <div className="bg-red-50 border border-red-200 rounded-3xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
                     <div>
                         <p className="font-black text-sm text-red-700 uppercase">
                             {loadError.status === 401 ? 'Sesión expirada o de otro entorno' : 'No se pudieron cargar los insumos'}
@@ -133,26 +134,38 @@ export default function InventoryModulePage() {
                 </div>
             )}
 
-            {/* KPIs compactos */}
-            <div className="grid grid-cols-3 gap-2.5">
-                <div className="bg-white px-4 py-3 rounded-2xl border border-slate-100 shadow-sm flex items-center justify-between">
-                    <span className="text-[10px] font-black uppercase tracking-widest text-slate-500">Insumos</span>
-                    <span className="text-xl font-black italic text-slate-900">{kpis.total} <span className="text-[11px] font-bold not-italic text-slate-400">({kpis.tracked} ctrl)</span></span>
-                </div>
-                <div className={`px-4 py-3 rounded-2xl border shadow-sm flex items-center justify-between ${kpis.lowOrOut > 0 ? 'bg-red-50 border-red-200' : 'bg-white border-slate-100'}`}>
-                    <span className="text-[10px] font-black uppercase tracking-widest text-slate-600 flex items-center gap-1">
-                        <AlertTriangle size={12} className={kpis.lowOrOut > 0 ? 'text-red-600' : 'text-slate-400'} /> Bajo mínimo
+            {/* KPIs adaptados a móvil sin aplastarse */}
+            <div className="grid grid-cols-3 gap-2 sm:gap-3">
+                <div className="bg-white px-3 py-2.5 sm:px-4 sm:py-3 rounded-2xl border border-slate-100 shadow-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 min-w-0">
+                    <span className="text-[9px] sm:text-[10px] font-black uppercase tracking-widest text-slate-500 truncate">Activos</span>
+                    <span className="text-lg sm:text-xl font-black italic text-slate-900 leading-tight">
+                        {kpis.total}
+                        <span className="hidden md:inline text-[11px] font-bold not-italic text-slate-400 ml-1">({kpis.tracked} ctrl)</span>
                     </span>
-                    <span className={`text-xl font-black italic ${kpis.lowOrOut > 0 ? 'text-red-600' : 'text-slate-900'}`}>{kpis.lowOrOut}</span>
                 </div>
-                <div className="bg-slate-900 text-white px-4 py-3 rounded-2xl shadow-sm flex items-center justify-between">
-                    <span className="text-[10px] font-black uppercase tracking-widest text-slate-300">Valorizado</span>
-                    <span className="text-xl font-black italic text-orange-400">${Math.round(kpis.totalValue).toLocaleString('es-CL')}</span>
+                <div
+                    className={`px-3 py-2.5 sm:px-4 sm:py-3 rounded-2xl border shadow-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 min-w-0 ${
+                        kpis.lowOrOut > 0 ? 'bg-red-50 border-red-200' : 'bg-white border-slate-100'
+                    }`}
+                >
+                    <span className="text-[9px] sm:text-[10px] font-black uppercase tracking-widest text-slate-600 flex items-center gap-1 truncate">
+                        <AlertTriangle size={11} className={kpis.lowOrOut > 0 ? 'text-red-600 shrink-0' : 'text-slate-400 shrink-0'} />
+                        <span className="truncate">Críticos</span>
+                    </span>
+                    <span className={`text-lg sm:text-xl font-black italic leading-tight ${kpis.lowOrOut > 0 ? 'text-red-600' : 'text-slate-900'}`}>
+                        {kpis.lowOrOut}
+                    </span>
+                </div>
+                <div className="bg-slate-900 text-white px-3 py-2.5 sm:px-4 sm:py-3 rounded-2xl shadow-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5 min-w-0">
+                    <span className="text-[9px] sm:text-[10px] font-black uppercase tracking-widest text-slate-300 truncate">Bodega</span>
+                    <span className="text-base sm:text-xl font-black italic text-orange-400 leading-tight truncate">
+                        ${Math.round(kpis.totalValue).toLocaleString('es-CL')}
+                    </span>
                 </div>
             </div>
 
-            {/* Sistema de pestañas */}
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-1 p-1.5 bg-slate-100 rounded-2xl">
+            {/* Pestañas en 1 sola línea deslizable en móvil */}
+            <div className="flex overflow-x-auto no-scrollbar gap-1 p-1.5 bg-slate-100 rounded-2xl md:grid md:grid-cols-5">
                 {TABS.map((t) => {
                     const Icon = t.icon;
                     const active = tab === t.key;
@@ -161,11 +174,11 @@ export default function InventoryModulePage() {
                             key={t.key}
                             type="button"
                             onClick={() => setTab(t.key)}
-                            className={`py-2.5 px-2 rounded-xl font-black uppercase italic text-[10px] md:text-xs tracking-tight flex items-center justify-center gap-1.5 transition-all ${
-                                active ? 'bg-slate-900 text-white shadow-lg' : 'text-slate-800 hover:bg-white/60'
+                            className={`shrink-0 whitespace-nowrap py-2.5 px-3.5 md:px-2 rounded-xl font-black uppercase italic text-[11px] md:text-xs tracking-tight flex items-center justify-center gap-1.5 transition-all ${
+                                active ? 'bg-slate-900 text-white shadow-md' : 'text-slate-700 hover:bg-white/60'
                             }`}
                         >
-                            <Icon size={14} className={active ? 'text-orange-400' : ''} />
+                            <Icon size={14} className={active ? 'text-orange-400 shrink-0' : 'shrink-0'} />
                             <span className="md:hidden">{t.short}</span>
                             <span className="hidden md:inline">{t.full}</span>
                         </button>
@@ -173,7 +186,6 @@ export default function InventoryModulePage() {
                 })}
             </div>
 
-            {/* Contenido de pestaña activa */}
             {loading && items.length === 0 ? (
                 <div className="py-20 flex flex-col items-center">
                     <Loader2 className="animate-spin text-orange-500 mb-3" size={40} />
@@ -182,10 +194,10 @@ export default function InventoryModulePage() {
             ) : (
                 <>
                     {tab === 'stock' && <StockTab items={items} onRefresh={loadInventory} />}
-                    {tab === 'sheets' && <SheetsTab inventory={items} onInventoryRefresh={loadInventory} initialProductId={initialProductId} />}
-                    {tab === 'production' && <ProductionTab items={items} onRefresh={loadInventory} />}
+                    {tab === 'production' && <ProductionTab items={activeItems} onRefresh={loadInventory} />}
                     {tab === 'consumption' && <ConsumptionTab />}
                     {tab === 'alerts' && <AlertsTab />}
+                    {tab === 'sheets' && <SheetsTab inventory={activeItems} onInventoryRefresh={loadInventory} initialProductId={initialProductId} />}
                 </>
             )}
         </div>

@@ -8,12 +8,15 @@ import {
     ArrowUpRight,
     Check,
     ClipboardCheck,
+    EyeOff,
     History,
     Layers,
     Loader2,
+    MoreHorizontal,
     Package,
     Pencil,
     PlusCircle,
+    Power,
     RotateCcw,
     Search,
     ShieldCheck,
@@ -80,10 +83,11 @@ export default function StockTab({ items, onRefresh }: Props) {
     const [selectedCategory, setSelectedCategory] = useState('TODOS');
     const [onlyLow, setOnlyLow] = useState(false);
     const [onlyTracked, setOnlyTracked] = useState(false);
+    const [showInactive, setShowInactive] = useState(false);
+    const [expandedMoreId, setExpandedMoreId] = useState<string | null>(null);
     const [saving, setSaving] = useState(false);
     const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
-    // Modales
     const [showCreate, setShowCreate] = useState(false);
     const [catalogItems, setCatalogItems] = useState<InventoryItemRow[]>([]);
     const [loadingCatalog, setLoadingCatalog] = useState(false);
@@ -120,17 +124,21 @@ export default function StockTab({ items, onRefresh }: Props) {
     const [usageData, setUsageData] = useState<any | null>(null);
     const [loadingUsage, setLoadingUsage] = useState(false);
 
+    const inactiveCount = useMemo(() => items.filter((i) => i.isActive === false).length, [items]);
+
     const categories = useMemo(() => {
         const set = new Set<string>(['TODOS']);
         for (const i of items) {
+            if (!showInactive && i.isActive === false) continue;
             if (i.category) set.add(i.category.toUpperCase());
         }
         return [...set];
-    }, [items]);
+    }, [items, showInactive]);
 
     const filtered = useMemo(() => {
         const q = search.trim().toLowerCase();
         const urgency = (i: InventoryItemRow) => {
+            if (i.isActive === false) return 3;
             const watched = i.trackStock || i.minStockThreshold > 0;
             if (watched && i.currentStock <= 0) return 0;
             if (watched && i.minStockThreshold > 0 && i.currentStock <= i.minStockThreshold) return 1;
@@ -139,6 +147,8 @@ export default function StockTab({ items, onRefresh }: Props) {
 
         return items
             .filter((i) => {
+                const active = i.isActive !== false;
+                if (showInactive ? active : !active) return false;
                 if (selectedCategory !== 'TODOS' && (i.category || 'GENERAL').toUpperCase() !== selectedCategory) return false;
                 if (onlyTracked && !i.trackStock) return false;
                 if (onlyLow && !((i.trackStock || i.minStockThreshold > 0) && (i.currentStock <= 0 || (i.minStockThreshold > 0 && i.currentStock <= i.minStockThreshold)))) {
@@ -151,7 +161,7 @@ export default function StockTab({ items, onRefresh }: Props) {
                 const diff = urgency(a) - urgency(b);
                 return diff !== 0 ? diff : a.name.localeCompare(b.name, 'es');
             });
-    }, [items, selectedCategory, onlyLow, onlyTracked, search]);
+    }, [items, selectedCategory, onlyLow, onlyTracked, showInactive, search]);
 
     const existingSuggestions = useMemo(() => {
         const q = newItem.name.trim().toLowerCase();
@@ -179,6 +189,25 @@ export default function StockTab({ items, onRefresh }: Props) {
             // noop
         } finally {
             setLoadingCatalog(false);
+        }
+    };
+
+    const toggleActive = async (item: InventoryItemRow) => {
+        const nextActive = item.isActive === false;
+        setSaving(true);
+        try {
+            const res = await authFetch(`${API_URL}/inventory/${item.id}`, {
+                method: 'PATCH',
+                body: JSON.stringify({ isActive: nextActive }),
+            });
+            if (!res.ok) throw new Error();
+            setExpandedMoreId(null);
+            await onRefresh();
+            showMsg(true, nextActive ? `${item.name} activado` : `${item.name} desactivado`);
+        } catch {
+            showMsg(false, 'No se pudo cambiar el estado del insumo');
+        } finally {
+            setSaving(false);
         }
     };
 
@@ -407,10 +436,11 @@ export default function StockTab({ items, onRefresh }: Props) {
     };
 
     const handleDelete = async (item: InventoryItemRow) => {
-        if (!confirm(`¿Eliminar "${item.name}" del inventario?`)) return;
+        if (!confirm(`¿Eliminar definitivamente "${item.name}"? (Si solo quieres ocultarlo, usa Desactivar)`)) return;
         try {
             const res = await authFetch(`${API_URL}/inventory/${item.id}`, { method: 'DELETE' });
             if (!res.ok) throw new Error();
+            setExpandedMoreId(null);
             await onRefresh();
             showMsg(true, 'Insumo eliminado');
         } catch {
@@ -452,63 +482,75 @@ export default function StockTab({ items, onRefresh }: Props) {
     };
 
     return (
-        <div className="space-y-4">
+        <div className="space-y-3 sm:space-y-4">
             {feedback && (
-                <div className={`px-4 py-3 rounded-2xl text-sm font-bold flex items-center justify-between ${feedback.ok ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-red-50 text-red-600 border border-red-200'}`}>
+                <div className={`px-4 py-3 rounded-2xl text-xs sm:text-sm font-bold flex items-center justify-between gap-2 ${feedback.ok ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-red-50 text-red-600 border border-red-200'}`}>
                     <span>{feedback.text}</span>
-                    <button type="button" onClick={() => setFeedback(null)}><X size={16} /></button>
+                    <button type="button" onClick={() => setFeedback(null)} className="shrink-0"><X size={16} /></button>
                 </div>
             )}
 
-            {/* Barra de búsqueda + filtros + botón Nuevo */}
-            <div className="bg-white p-4 md:p-5 rounded-3xl border border-slate-100 shadow-sm space-y-3">
-                <div className="flex flex-col md:flex-row gap-3 items-stretch md:items-center justify-between">
-                    <div className="relative flex-1">
-                        <Search size={16} className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" />
+            {/* Buscador + acciones rápidas */}
+            <div className="bg-white p-3.5 sm:p-5 rounded-3xl border border-slate-100 shadow-sm space-y-2.5">
+                <div className="flex gap-2 items-center">
+                    <div className="relative flex-1 min-w-0">
+                        <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
                         <input
                             value={search}
                             onChange={(e) => setSearch(e.target.value)}
-                            placeholder="Buscar insumo o proveedor..."
-                            className="w-full pl-11 pr-4 py-3 bg-slate-50 rounded-2xl text-sm font-bold text-slate-800 outline-none focus:ring-2 focus:ring-orange-500/30"
+                            placeholder="Buscar insumo..."
+                            className="w-full pl-10 pr-3 py-2.5 bg-slate-50 rounded-2xl text-sm font-bold text-slate-800 outline-none focus:ring-2 focus:ring-orange-500/30"
                         />
                     </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                        <button
-                            type="button"
-                            onClick={() => setOnlyLow((v) => !v)}
-                            className={`px-3.5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest border transition-all flex items-center gap-1.5 ${
-                                onlyLow ? 'bg-red-50 border-red-200 text-red-600' : 'bg-slate-50 border-slate-200 text-slate-700'
-                            }`}
-                        >
-                            <AlertTriangle size={13} /> Bajo mínimo
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => setOnlyTracked((v) => !v)}
-                            className={`px-3.5 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest border transition-all flex items-center gap-1.5 ${
-                                onlyTracked ? 'bg-orange-50 border-orange-200 text-orange-600' : 'bg-slate-50 border-slate-200 text-slate-700'
-                            }`}
-                        >
-                            <ShieldCheck size={13} /> Controlados
-                        </button>
-                        <button
-                            type="button"
-                            onClick={openCreateModal}
-                            className="px-4 py-2.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-[10px] font-black uppercase tracking-widest flex items-center gap-1.5 shadow-md shadow-orange-500/20"
-                        >
-                            <PlusCircle size={15} /> Nuevo insumo
-                        </button>
-                    </div>
+                    <button
+                        type="button"
+                        onClick={openCreateModal}
+                        className="px-3.5 sm:px-4 py-2.5 rounded-2xl bg-orange-500 hover:bg-orange-600 text-white text-[11px] font-black uppercase tracking-wider flex items-center gap-1.5 shadow-md shadow-orange-500/20 shrink-0"
+                    >
+                        <PlusCircle size={15} />
+                        <span>Nuevo</span>
+                    </button>
                 </div>
 
-                {/* Categorías */}
-                <div className="flex flex-wrap gap-1.5 pt-1">
+                {/* Filtros de estado en 1 línea horizontal */}
+                <div className="flex overflow-x-auto no-scrollbar items-center gap-1.5 pb-0.5">
+                    <button
+                        type="button"
+                        onClick={() => setOnlyLow((v) => !v)}
+                        className={`shrink-0 px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider border transition-colors flex items-center gap-1 ${
+                            onlyLow ? 'bg-red-50 border-red-200 text-red-600' : 'bg-slate-50 border-slate-200 text-slate-700'
+                        }`}
+                    >
+                        <AlertTriangle size={12} /> Críticos
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => setOnlyTracked((v) => !v)}
+                        className={`shrink-0 px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider border transition-colors flex items-center gap-1 ${
+                            onlyTracked ? 'bg-orange-50 border-orange-200 text-orange-600' : 'bg-slate-50 border-slate-200 text-slate-700'
+                        }`}
+                    >
+                        <ShieldCheck size={12} /> Controlados
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => { setShowInactive((v) => !v); setSelectedCategory('TODOS'); }}
+                        className={`shrink-0 px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider border transition-colors flex items-center gap-1 ${
+                            showInactive ? 'bg-slate-900 border-slate-900 text-white' : 'bg-slate-50 border-slate-200 text-slate-700'
+                        }`}
+                    >
+                        <EyeOff size={12} /> Inactivos ({inactiveCount})
+                    </button>
+                </div>
+
+                {/* Categorías en tira horizontal limpia en móvil */}
+                <div className="flex overflow-x-auto no-scrollbar gap-1.5 sm:flex-wrap pt-0.5">
                     {categories.map((cat) => (
                         <button
                             key={cat}
                             type="button"
                             onClick={() => setSelectedCategory(cat)}
-                            className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all ${
+                            className={`shrink-0 px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider transition-colors ${
                                 selectedCategory === cat
                                     ? 'bg-slate-900 text-white'
                                     : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
@@ -520,75 +562,82 @@ export default function StockTab({ items, onRefresh }: Props) {
                 </div>
             </div>
 
-            {/* Lista compacta de Insumos */}
+            {/* Lista ordenada para trabajo diario */}
             <div className="bg-white rounded-3xl border border-slate-100 shadow-sm overflow-hidden">
                 {filtered.length === 0 ? (
                     <div className="p-10 text-center">
                         <Package className="mx-auto text-slate-300 mb-2" size={32} />
-                        <p className="font-black text-slate-700 text-sm">No hay insumos con ese filtro</p>
+                        <p className="font-black text-slate-700 text-sm">
+                            {showInactive ? 'Sin insumos desactivados' : 'No hay insumos con ese filtro'}
+                        </p>
                     </div>
                 ) : (
                     <div className="divide-y divide-slate-100">
                         {filtered.map((item) => {
-                            const watched = item.trackStock || item.minStockThreshold > 0;
+                            const isInactive = item.isActive === false;
+                            const watched = !isInactive && (item.trackStock || item.minStockThreshold > 0);
                             const isOut = watched && item.currentStock <= 0;
                             const isLow = watched && item.minStockThreshold > 0 && item.currentStock <= item.minStockThreshold;
                             const isAlert = isOut || isLow;
+                            const moreOpen = expandedMoreId === item.id;
+
                             return (
                                 <div
                                     key={item.id}
-                                    className={`px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
-                                        isOut
-                                            ? 'bg-red-50/80 border-l-4 border-l-red-500 hover:bg-red-50'
-                                            : isLow
-                                              ? 'bg-red-50/40 border-l-4 border-l-red-400 hover:bg-red-50/60'
-                                              : 'hover:bg-slate-50/70'
+                                    className={`p-3.5 sm:px-5 sm:py-3.5 space-y-2.5 transition-colors ${
+                                        isInactive
+                                            ? 'bg-slate-50/70 opacity-75'
+                                            : isOut
+                                              ? 'bg-red-50/75 border-l-4 border-l-red-500'
+                                              : isLow
+                                                ? 'bg-red-50/35 border-l-4 border-l-red-400'
+                                                : 'hover:bg-slate-50/60'
                                     }`}
                                 >
-                                    {/* Nombre + categoría + costo */}
-                                    <div className="min-w-0 flex-1">
-                                        <div className="flex items-center gap-2 flex-wrap">
-                                            <h3 className={`font-black text-sm ${isAlert ? 'text-red-900' : 'text-slate-900'}`}>{item.name}</h3>
-                                            <span className="text-[9px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md bg-slate-100 text-slate-600">
-                                                {item.category}
-                                            </span>
-                                            {isOut && (
-                                                <span className="text-[9px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md bg-red-600 text-white">
-                                                    Sin stock
+                                    {/* Fila 1: Identidad a la izquierda, Stock claro a la derecha */}
+                                    <div className="flex items-start justify-between gap-3">
+                                        <div className="min-w-0 flex-1">
+                                            <div className="flex items-center gap-1.5 flex-wrap">
+                                                <h3 className={`font-black text-sm sm:text-base leading-tight ${isAlert ? 'text-red-900' : 'text-slate-900'}`}>
+                                                    {item.name}
+                                                </h3>
+                                                <span className="text-[9px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md bg-slate-100 text-slate-600">
+                                                    {item.category}
                                                 </span>
-                                            )}
-                                            {!isOut && isLow && (
-                                                <span className="text-[9px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md bg-red-100 text-red-700">
-                                                    Bajo mínimo
-                                                </span>
-                                            )}
+                                                {isInactive && (
+                                                    <span className="text-[9px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md bg-slate-200 text-slate-700">
+                                                        Desactivado
+                                                    </span>
+                                                )}
+                                                {isOut && (
+                                                    <span className="text-[9px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md bg-red-600 text-white">
+                                                        Sin stock
+                                                    </span>
+                                                )}
+                                                {!isOut && isLow && (
+                                                    <span className="text-[9px] font-black uppercase tracking-wider px-2 py-0.5 rounded-md bg-red-100 text-red-700">
+                                                        Bajo mínimo
+                                                    </span>
+                                                )}
+                                            </div>
+                                            <p className="text-[11px] font-bold text-slate-500 mt-1">
+                                                ${Math.round(item.costPerUnit).toLocaleString('es-CL')} / {item.unit}
+                                                {' · '}Mín: {item.minStockThreshold} {item.unit}
+                                                {item.supplier ? ` · ${item.supplier}` : ''}
+                                            </p>
                                         </div>
-                                        <p className="text-[11px] font-bold text-slate-500 mt-0.5">
-                                            ${Math.round(item.costPerUnit).toLocaleString('es-CL')} / {item.unit}
-                                            {' · '}Mín: {item.minStockThreshold} {item.unit}
-                                            {item.supplier ? ` · ${item.supplier}` : ''}
-                                        </p>
+
+                                        <div className="text-right shrink-0">
+                                            <p className={`text-lg sm:text-xl font-black italic leading-none ${isAlert ? 'text-red-600' : 'text-slate-900'}`}>
+                                                {Number(item.currentStock).toLocaleString('es-CL', { maximumFractionDigits: 2 })}
+                                                <span className="text-[10px] font-black not-italic ml-1 uppercase text-slate-500">{item.unit}</span>
+                                            </p>
+                                        </div>
                                     </div>
 
-                                    {/* Stock + Controlar + Acciones esenciales */}
-                                    <div className="flex flex-wrap items-center gap-2 sm:gap-3 shrink-0">
-                                        <div className="text-right min-w-[76px]">
-                                            <span className={`text-base font-black italic ${isAlert ? 'text-red-600' : 'text-slate-900'}`}>
-                                                {Number(item.currentStock).toLocaleString('es-CL', { maximumFractionDigits: 2 })}
-                                            </span>
-                                            <span className="text-[10px] font-black ml-1 uppercase text-slate-500">{item.unit}</span>
-                                        </div>
-
-                                        <button
-                                            type="button"
-                                            onClick={() => toggleTrack(item)}
-                                            className={`w-9 h-5 rounded-full transition-colors p-0.5 flex items-center shrink-0 ${item.trackStock ? 'bg-orange-500 justify-end' : 'bg-slate-200 justify-start'}`}
-                                            title={item.trackStock ? 'Controlado' : 'Libre'}
-                                        >
-                                            <span className="w-4 h-4 rounded-full bg-white shadow" />
-                                        </button>
-
-                                        <div className="flex items-center gap-1">
+                                    {/* Fila 2: Acciones rápidas diarias */}
+                                    <div className="flex items-center gap-1.5 sm:gap-2">
+                                        {!isInactive ? (
                                             <button
                                                 type="button"
                                                 onClick={() => {
@@ -604,10 +653,22 @@ export default function StockTab({ items, onRefresh }: Props) {
                                                         note: '',
                                                     });
                                                 }}
-                                                className="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-[10px] font-black uppercase flex items-center gap-1"
+                                                className="flex-1 sm:flex-none justify-center px-2.5 sm:px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black uppercase flex items-center gap-1 shadow-sm"
                                             >
-                                                <ArrowUpRight size={12} /> Comprar
+                                                <ArrowUpRight size={14} /> Comprar
                                             </button>
+                                        ) : (
+                                            <button
+                                                type="button"
+                                                disabled={saving}
+                                                onClick={() => void toggleActive(item)}
+                                                className="flex-1 sm:flex-none justify-center px-2.5 sm:px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black uppercase flex items-center gap-1 shadow-sm"
+                                            >
+                                                <RotateCcw size={13} /> Activar
+                                            </button>
+                                        )}
+
+                                        {!isInactive && (
                                             <button
                                                 type="button"
                                                 onClick={() => {
@@ -615,36 +676,76 @@ export default function StockTab({ items, onRefresh }: Props) {
                                                     setAdjustStock(String(item.currentStock));
                                                     setAdjustNote('');
                                                 }}
-                                                className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-[10px] font-black uppercase flex items-center gap-1"
+                                                className="flex-1 sm:flex-none justify-center px-2.5 sm:px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-[11px] font-black uppercase flex items-center gap-1"
                                             >
-                                                <ClipboardCheck size={12} /> Contar
+                                                <ClipboardCheck size={13} /> Contar
+                                            </button>
+                                        )}
+
+                                        {!isInactive && (
+                                            <button
+                                                type="button"
+                                                disabled={saving}
+                                                onClick={() => void toggleActive(item)}
+                                                className="px-2.5 sm:px-3 py-2 rounded-xl bg-slate-100 hover:bg-red-50 text-slate-700 hover:text-red-600 text-[11px] font-black uppercase flex items-center gap-1 shrink-0"
+                                                title="Desactivar insumo"
+                                            >
+                                                <Power size={13} />
+                                                <span>Desactivar</span>
+                                            </button>
+                                        )}
+
+                                        <button
+                                            type="button"
+                                            onClick={() => setExpandedMoreId(moreOpen ? null : item.id)}
+                                            className={`p-2 rounded-xl border transition-colors shrink-0 ${
+                                                moreOpen ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                                            }`}
+                                            title="Más opciones"
+                                        >
+                                            <MoreHorizontal size={16} />
+                                        </button>
+                                    </div>
+
+                                    {/* Panel secundario colapsado */}
+                                    {moreOpen && (
+                                        <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-1.5">
+                                            {!isInactive && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => void toggleTrack(item)}
+                                                    className={`px-2.5 py-1.5 rounded-xl text-[10px] font-black uppercase flex items-center gap-1 border ${
+                                                        item.trackStock ? 'bg-orange-50 border-orange-200 text-orange-700' : 'bg-slate-50 border-slate-200 text-slate-600'
+                                                    }`}
+                                                >
+                                                    <ShieldCheck size={12} /> {item.trackStock ? 'Controlado ✓' : 'Sin alerta'}
+                                                </button>
+                                            )}
+                                            {!isInactive && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        setWasteItem(item);
+                                                        setWasteForm({ quantity: '', reason: 'EXPIRED', note: '' });
+                                                    }}
+                                                    className="px-2.5 py-1.5 rounded-xl bg-amber-50 text-amber-800 text-[10px] font-black uppercase flex items-center gap-1"
+                                                >
+                                                    <ArrowDownRight size={12} /> Merma
+                                                </button>
+                                            )}
+                                            <button
+                                                type="button"
+                                                onClick={() => openHistory(item)}
+                                                className="px-2.5 py-1.5 rounded-xl bg-slate-100 text-slate-700 text-[10px] font-black uppercase flex items-center gap-1"
+                                            >
+                                                <History size={12} /> Historial
                                             </button>
                                             <button
                                                 type="button"
                                                 onClick={() => openUsage(item)}
-                                                className="p-1.5 rounded-lg bg-slate-50 hover:bg-orange-50 text-slate-500 hover:text-orange-600"
-                                                title="Dónde se consume"
+                                                className="px-2.5 py-1.5 rounded-xl bg-slate-100 text-slate-700 text-[10px] font-black uppercase flex items-center gap-1"
                                             >
-                                                <Layers size={14} />
-                                            </button>
-                                            <button
-                                                type="button"
-                                                onClick={() => {
-                                                    setWasteItem(item);
-                                                    setWasteForm({ quantity: '', reason: 'EXPIRED', note: '' });
-                                                }}
-                                                className="p-1.5 rounded-lg bg-slate-50 hover:bg-amber-50 text-slate-500 hover:text-amber-700"
-                                                title="Merma"
-                                            >
-                                                <ArrowDownRight size={14} />
-                                            </button>
-                                            <button
-                                                type="button"
-                                                onClick={() => openHistory(item)}
-                                                className="p-1.5 rounded-lg bg-slate-50 hover:bg-slate-100 text-slate-500"
-                                                title="Historial"
-                                            >
-                                                <History size={14} />
+                                                <Layers size={12} /> Uso
                                             </button>
                                             <button
                                                 type="button"
@@ -652,21 +753,19 @@ export default function StockTab({ items, onRefresh }: Props) {
                                                     setEditItem(item);
                                                     setEditForm({ ...item });
                                                 }}
-                                                className="p-1.5 rounded-lg bg-slate-50 hover:bg-slate-100 text-slate-500"
-                                                title="Editar"
+                                                className="px-2.5 py-1.5 rounded-xl bg-slate-100 text-slate-700 text-[10px] font-black uppercase flex items-center gap-1"
                                             >
-                                                <Pencil size={14} />
+                                                <Pencil size={12} /> Editar
                                             </button>
                                             <button
                                                 type="button"
                                                 onClick={() => handleDelete(item)}
-                                                className="p-1.5 rounded-lg bg-slate-50 hover:bg-red-50 text-slate-400 hover:text-red-500"
-                                                title="Eliminar"
+                                                className="px-2.5 py-1.5 rounded-xl bg-red-50 text-red-600 text-[10px] font-black uppercase flex items-center gap-1 ml-auto"
                                             >
-                                                <Trash2 size={14} />
+                                                <Trash2 size={12} /> Eliminar
                                             </button>
                                         </div>
-                                    </div>
+                                    )}
                                 </div>
                             );
                         })}
@@ -676,8 +775,8 @@ export default function StockTab({ items, onRefresh }: Props) {
 
             {/* MODAL NUEVO INSUMO */}
             {showCreate && (
-                <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-                    <div className="bg-white rounded-3xl shadow-2xl w-full max-w-lg p-6 space-y-4 max-h-[92vh] overflow-y-auto">
+                <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+                    <div className="bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl w-full max-w-lg p-5 sm:p-6 space-y-4 max-h-[92dvh] overflow-y-auto">
                         <div className="flex items-center justify-between">
                             <h2 className="text-xl font-black italic uppercase tracking-tighter text-slate-900">Nuevo insumo</h2>
                             <button type="button" onClick={() => setShowCreate(false)} className="p-2 rounded-xl hover:bg-slate-100"><X size={18} /></button>
@@ -700,8 +799,8 @@ export default function StockTab({ items, onRefresh }: Props) {
                                             {loadingCatalog
                                                 ? 'Cargando catálogo...'
                                                 : newItem.name.trim()
-                                                  ? 'Existentes / archivados'
-                                                  : 'Archivados disponibles'}
+                                                  ? 'Existentes / desactivados'
+                                                  : 'Desactivados disponibles'}
                                         </p>
                                         {existingSuggestions.map((m) => (
                                             <div key={m.id} className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-xl hover:bg-white text-xs">
@@ -730,7 +829,7 @@ export default function StockTab({ items, onRefresh }: Props) {
                                                         }}
                                                         className="px-2.5 py-1 rounded-lg bg-slate-200 text-slate-700 text-[10px] font-black uppercase shrink-0"
                                                     >
-                                                        Ya activo · Editar
+                                                        Editar
                                                     </button>
                                                 )}
                                             </div>
@@ -937,14 +1036,14 @@ export default function StockTab({ items, onRefresh }: Props) {
 
             {/* MODAL EDITAR */}
             {editItem && editForm && (
-                <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-                    <div className="bg-white rounded-3xl shadow-2xl w-full max-w-lg p-6 space-y-4">
+                <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+                    <div className="bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl w-full max-w-lg p-5 sm:p-6 space-y-4 max-h-[92dvh] overflow-y-auto">
                         <div className="flex items-center justify-between">
                             <h2 className="text-xl font-black italic uppercase tracking-tighter text-slate-900">Editar insumo</h2>
                             <button type="button" onClick={() => setEditItem(null)} className="p-2 rounded-xl hover:bg-slate-100"><X size={18} /></button>
                         </div>
-                        <div className="grid grid-cols-2 gap-3">
-                            <label className="col-span-2 block">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <label className="sm:col-span-2 block">
                                 <span className="text-[10px] font-black uppercase tracking-widest text-slate-700">Nombre</span>
                                 <input value={editForm.name} onChange={(e) => setEditForm({ ...editForm, name: e.target.value })} className="mt-1 w-full p-3 bg-slate-50 rounded-xl font-bold text-sm border border-slate-200" />
                             </label>
@@ -964,7 +1063,7 @@ export default function StockTab({ items, onRefresh }: Props) {
                                 <span className="text-[10px] font-black uppercase tracking-widest text-slate-700">Stock ideal mañana</span>
                                 <input type="number" step="0.1" value={editForm.targetStock} onChange={(e) => setEditForm({ ...editForm, targetStock: e.target.value })} className="mt-1 w-full p-3 bg-slate-50 rounded-xl font-bold text-sm border border-slate-200" />
                             </label>
-                            <label className="col-span-2 block">
+                            <label className="sm:col-span-2 block">
                                 <span className="text-[10px] font-black uppercase tracking-widest text-slate-700">Proveedor</span>
                                 <input value={editForm.supplier || ''} onChange={(e) => setEditForm({ ...editForm, supplier: e.target.value })} className="mt-1 w-full p-3 bg-slate-50 rounded-xl font-bold text-sm border border-slate-200" />
                             </label>
@@ -979,8 +1078,8 @@ export default function StockTab({ items, onRefresh }: Props) {
 
             {/* MODAL COMPRAR */}
             {restockItem && (
-                <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-                    <div className="bg-white rounded-3xl shadow-2xl w-full max-w-md p-6 space-y-4">
+                <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+                    <div className="bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl w-full max-w-md p-5 sm:p-6 space-y-4 max-h-[92dvh] overflow-y-auto">
                         <div className="flex items-center justify-between">
                             <div>
                                 <p className="text-[10px] font-black uppercase text-emerald-600">Compra</p>
@@ -1093,8 +1192,8 @@ export default function StockTab({ items, onRefresh }: Props) {
 
             {/* MODAL CONTAR */}
             {adjustItem && (
-                <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-                    <div className="bg-white rounded-3xl shadow-2xl w-full max-w-md p-6 space-y-4">
+                <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+                    <div className="bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl w-full max-w-md p-5 sm:p-6 space-y-4 max-h-[92dvh] overflow-y-auto">
                         <div className="flex items-center justify-between">
                             <div>
                                 <p className="text-[10px] font-black uppercase text-slate-500">Conteo físico</p>
@@ -1120,8 +1219,8 @@ export default function StockTab({ items, onRefresh }: Props) {
 
             {/* MODAL MERMA */}
             {wasteItem && (
-                <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-                    <div className="bg-white rounded-3xl shadow-2xl w-full max-w-md p-6 space-y-4">
+                <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+                    <div className="bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl w-full max-w-md p-5 sm:p-6 space-y-4 max-h-[92dvh] overflow-y-auto">
                         <div className="flex items-center justify-between">
                             <div>
                                 <p className="text-[10px] font-black uppercase text-amber-600">Registrar merma</p>
@@ -1157,8 +1256,8 @@ export default function StockTab({ items, onRefresh }: Props) {
 
             {/* MODAL DÓNDE SE CONSUME */}
             {usageItem && (
-                <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-                    <div className="bg-white rounded-3xl shadow-2xl w-full max-w-lg p-6 space-y-4 max-h-[85vh] flex flex-col">
+                <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+                    <div className="bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl w-full max-w-lg p-5 sm:p-6 space-y-4 max-h-[88dvh] flex flex-col">
                         <div className="flex items-center justify-between">
                             <div>
                                 <p className="text-[10px] font-black uppercase text-orange-500">Dónde se consume este insumo</p>
@@ -1218,8 +1317,8 @@ export default function StockTab({ items, onRefresh }: Props) {
 
             {/* MODAL HISTORIAL Y PRECIOS POR INSUMO */}
             {historyItem && (
-                <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-                    <div className="bg-white rounded-3xl shadow-2xl w-full max-w-xl p-6 space-y-4 max-h-[90vh] flex flex-col">
+                <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+                    <div className="bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl w-full max-w-xl p-5 sm:p-6 space-y-4 max-h-[90dvh] flex flex-col">
                         <div className="flex items-center justify-between">
                             <div>
                                 <p className="text-[10px] font-black uppercase text-slate-500">Historial y precios</p>
