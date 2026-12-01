@@ -116,6 +116,26 @@ function cevicheProteinGrams(weightGrams: number): number {
     return 100;
 }
 
+function inferUnitMultiplierFromLabel(name: string): string {
+    const text = String(name || '').trim().toLowerCase();
+    if (!text) return '';
+    if (/media\s+docena|1\/2\s*docena/.test(text)) return '6';
+    if (/\bdocena\b/.test(text)) return '12';
+    const multMatch = text.match(/(\d+(?:[.,]\d+)?)\s*(?:x|×)\b|\b(?:x|×)\s*(\d+(?:[.,]\d+)?)/);
+    if (multMatch) {
+        const raw = (multMatch[1] || multMatch[2] || '').replace(',', '.');
+        const val = Number(raw);
+        if (Number.isFinite(val) && val > 0) return String(val);
+    }
+    const unitMatch = text.match(/(\d+(?:[.,]\d+)?)\s*(?:un|u\b|unidades?|piezas?|pzs?)/);
+    if (unitMatch) {
+        const val = Number(unitMatch[1].replace(',', '.'));
+        if (Number.isFinite(val) && val > 0) return String(val);
+    }
+    if (/\b(unidad|unitario|individual|normal)\b/.test(text)) return '1';
+    return '';
+}
+
 export default function SheetsTab({ inventory, onInventoryRefresh, initialProductId }: Props) {
     const [sheets, setSheets] = useState<SheetSummary[]>([]);
     const [loading, setLoading] = useState(true);
@@ -133,15 +153,17 @@ export default function SheetsTab({ inventory, onInventoryRefresh, initialProduc
     const [showExtraMods, setShowExtraMods] = useState(false);
     const [extraDrafts, setExtraDrafts] = useState<Record<string, OptionConsumptionDraft>>({});
 
-    // Receta base
+    // Receta base: por unidad (1 UN) o por peso (gramos)
+    const [baseMode, setBaseMode] = useState<'UNIT' | 'WEIGHT'>('UNIT');
     const [usesCevicheRule, setUsesCevicheRule] = useState(false);
     const [baseWeightGrams, setBaseWeightGrams] = useState('');
     const [baseItems, setBaseItems] = useState<EditableItem[]>([]);
     const [baseSearch, setBaseSearch] = useState('');
     const [baseSearchOpen, setBaseSearchOpen] = useState(false);
 
-    // Pesos editables por formato (mapa optionId -> gramos o multiplicador)
+    // Pesos (modo WEIGHT) o multiplicadores (modo UNIT) por formato
     const [formatInputs, setFormatInputs] = useState<Record<string, string>>({});
+    const [unitMultipliers, setUnitMultipliers] = useState<Record<string, string>>({});
 
     // Crear insumo rápido inline
     const [showQuickCreate, setShowQuickCreate] = useState(false);
@@ -168,30 +190,44 @@ export default function SheetsTab({ inventory, onInventoryRefresh, initialProduc
     const hydrateSheet = (data: any) => {
         setActiveSheet(data);
         const hasProteinGrp = (data.modifierGroups || []).some((g: any) => g.role === 'PROTEIN');
-        setUsesCevicheRule(hasProteinGrp && Boolean(data.usesCevicheRule));
+        const nextCeviche = hasProteinGrp && Boolean(data.usesCevicheRule);
+        setUsesCevicheRule(nextCeviche);
         setBaseWeightGrams(data.baseRule?.weightGrams ? String(data.baseRule.weightGrams) : '');
         setBaseItems(toEditableItems(data.baseRule?.items || []));
 
         const inputs: Record<string, string> = {};
+        const mults: Record<string, string> = {};
+        let hasWeightFormat = false;
         for (const g of data.modifierGroups || []) {
             if (g.role !== 'SIZE' && g.role !== 'PORTION') continue;
             for (const o of g.options || []) {
-                if (o.inferredWeightGrams) {
-                    inputs[o.id] = String(o.inferredWeightGrams);
-                } else if (o.rule?.weightGrams) {
+                if (o.rule?.kind === 'SIZE_WEIGHT' && o.rule?.weightGrams) {
                     inputs[o.id] = String(o.rule.weightGrams);
+                    hasWeightFormat = true;
+                } else if (o.inferredWeightGrams && /\b\d+(?:[.,]\d+)?\s*(?:g|gr|grs|kg|kilo|kilos|gramos?)\b/i.test(o.name)) {
+                    inputs[o.id] = String(o.inferredWeightGrams);
+                    hasWeightFormat = true;
                 } else {
-                    const m = String(o.name).match(/(\d+(?:[.,]\d+)?)/);
-                    if (m) {
-                        const num = Number(m[1].replace(',', '.'));
-                        inputs[o.id] = String(num <= 5 && /kg|kilo/i.test(o.name) ? Math.round(num * 1000) : Math.round(num));
-                    } else {
-                        inputs[o.id] = '';
-                    }
+                    inputs[o.id] = '';
+                }
+
+                if (o.rule?.kind === 'MULTIPLIER' && o.rule?.multiplier) {
+                    mults[o.id] = String(o.rule.multiplier);
+                } else {
+                    mults[o.id] = inferUnitMultiplierFromLabel(o.name);
                 }
             }
         }
         setFormatInputs(inputs);
+        setUnitMultipliers(mults);
+
+        const hasSavedWeight = Boolean(data.baseRule?.weightGrams && Number(data.baseRule.weightGrams) > 0);
+        const isWeightMode =
+            data.baseRule?.kind === 'BASE_CEVICHE'
+            || nextCeviche
+            || hasSavedWeight
+            || (!data.baseRule && hasWeightFormat);
+        setBaseMode(isWeightMode ? 'WEIGHT' : 'UNIT');
 
         const drafts: Record<string, OptionConsumptionDraft> = {};
         for (const g of data.modifierGroups || []) {
@@ -226,11 +262,12 @@ export default function SheetsTab({ inventory, onInventoryRefresh, initialProduc
         if (!activeSheet) return;
         setSaving(true);
         try {
+            const isWeight = baseMode === 'WEIGHT';
             const res = await authFetch(`${API_URL}/inventory-v2/sheets/${activeSheet.product.id}/base`, {
                 method: 'PUT',
                 body: JSON.stringify({
-                    kind: usesCevicheRule ? 'BASE_CEVICHE' : 'BASE',
-                    weightGrams: baseWeightGrams ? Number(baseWeightGrams) : null,
+                    kind: isWeight && usesCevicheRule ? 'BASE_CEVICHE' : 'BASE',
+                    weightGrams: isWeight ? (Number(baseWeightGrams) || 1000) : null,
                     items: baseItems.map((i) => ({
                         inventoryItemId: i.inventoryItemId,
                         quantity: Number(i.quantity) || 0,
@@ -241,11 +278,66 @@ export default function SheetsTab({ inventory, onInventoryRefresh, initialProduc
                 }),
             });
             if (!res.ok) throw new Error();
-            hydrateSheet(await res.json());
+            let latestSheet = await res.json();
+
+            // En modo Unidad, persistir multiplicadores de formatos (ej: 1/2 Docena -> x6) que hayan sido detectados o editados
+            if (!isWeight) {
+                const formatOpts = (activeSheet.modifierGroups || [])
+                    .filter((g: any) => g.role === 'SIZE' || g.role === 'PORTION')
+                    .flatMap((g: any) => g.options || []);
+                const toSave = formatOpts.filter((o: any) => {
+                    const mVal = Number(unitMultipliers[o.id]);
+                    if (!Number.isFinite(mVal) || mVal <= 0) return false;
+                    const prevMult = o.rule?.kind === 'MULTIPLIER' ? Number(o.rule.multiplier) : null;
+                    return prevMult !== mVal;
+                });
+                if (toSave.length > 0) {
+                    const results = await Promise.all(
+                        toSave.map((o: any) =>
+                            authFetch(`${API_URL}/inventory-v2/sheets/${activeSheet.product.id}/option/${o.id}`, {
+                                method: 'PUT',
+                                body: JSON.stringify({
+                                    kind: 'MULTIPLIER',
+                                    multiplier: Number(unitMultipliers[o.id]),
+                                    items: [],
+                                }),
+                            }),
+                        ),
+                    );
+                    const lastOk = [...results].reverse().find((r) => r.ok);
+                    if (lastOk) latestSheet = await lastOk.json();
+                }
+            }
+
+            hydrateSheet(latestSheet);
             await loadSheets();
             setFeedback({ ok: true, text: 'Receta guardada' });
         } catch {
             setFeedback({ ok: false, text: 'Error al guardar la receta' });
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    const handleSaveUnitFormat = async (optionId: string) => {
+        if (!activeSheet) return;
+        const mult = Number(unitMultipliers[optionId]);
+        if (!Number.isFinite(mult) || mult <= 0) {
+            setFeedback({ ok: false, text: 'Ingresa una cantidad de unidades válida' });
+            return;
+        }
+        setSaving(true);
+        try {
+            const res = await authFetch(`${API_URL}/inventory-v2/sheets/${activeSheet.product.id}/option/${optionId}`, {
+                method: 'PUT',
+                body: JSON.stringify({ kind: 'MULTIPLIER', multiplier: mult, items: [] }),
+            });
+            if (!res.ok) throw new Error();
+            hydrateSheet(await res.json());
+            await loadSheets();
+            setFeedback({ ok: true, text: 'Formato guardado' });
+        } catch {
+            setFeedback({ ok: false, text: 'No se pudo guardar el formato' });
         } finally {
             setSaving(false);
         }
@@ -409,7 +501,33 @@ export default function SheetsTab({ inventory, onInventoryRefresh, initialProduc
                             <h3 className="text-lg font-black italic uppercase tracking-tighter text-slate-900">
                                 Receta base
                             </h3>
-                            {proteinGroups.length > 0 && (
+                            <div className="inline-flex p-1 bg-slate-100 rounded-xl gap-1">
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setBaseMode('UNIT');
+                                        setUsesCevicheRule(false);
+                                    }}
+                                    className={`px-3 py-1 rounded-lg text-[11px] font-black uppercase transition-colors ${
+                                        baseMode === 'UNIT' ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                                    }`}
+                                >
+                                    Por unidad
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setBaseMode('WEIGHT');
+                                        if (!baseWeightGrams) setBaseWeightGrams('1000');
+                                    }}
+                                    className={`px-3 py-1 rounded-lg text-[11px] font-black uppercase transition-colors ${
+                                        baseMode === 'WEIGHT' ? 'bg-slate-900 text-white shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                                    }`}
+                                >
+                                    Por peso (g)
+                                </button>
+                            </div>
+                            {baseMode === 'WEIGHT' && proteinGroups.length > 0 && (
                                 <label className="flex items-center gap-2 bg-slate-50 border border-slate-200 px-3 py-1.5 rounded-xl cursor-pointer select-none">
                                     <input
                                         type="checkbox"
@@ -424,7 +542,11 @@ export default function SheetsTab({ inventory, onInventoryRefresh, initialProduc
                             )}
                         </div>
                         <div className="flex flex-wrap items-center gap-3">
-                            {(usesCevicheRule || formatGroups.length > 0) && (
+                            {baseMode === 'UNIT' ? (
+                                <span className="px-3 py-1.5 rounded-xl bg-slate-100 text-slate-700 text-xs font-black uppercase">
+                                    Para 1 unidad
+                                </span>
+                            ) : (
                                 <label className="flex items-center gap-2 text-xs font-black text-slate-700">
                                     Peso base (g):
                                     <input
@@ -438,7 +560,7 @@ export default function SheetsTab({ inventory, onInventoryRefresh, initialProduc
                             )}
                             {baseTotalCost > 0 && (
                                 <span className="px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-700 text-xs font-black">
-                                    Costo base: ${Math.round(baseTotalCost).toLocaleString('es-CL')}
+                                    {baseMode === 'UNIT' ? 'Costo unidad' : 'Costo base'}: ${Math.round(baseTotalCost).toLocaleString('es-CL')}
                                 </span>
                             )}
                         </div>
@@ -561,6 +683,73 @@ export default function SheetsTab({ inventory, onInventoryRefresh, initialProduc
                                 <p className="text-[10px] font-black uppercase tracking-widest text-orange-500">{g.displayName}</p>
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                                     {g.options.map((opt: any) => {
+                                        if (baseMode === 'UNIT') {
+                                            const multStr = unitMultipliers[opt.id] ?? '';
+                                            const multVal = Number(multStr) || 0;
+                                            const savedMult = opt.rule?.kind === 'MULTIPLIER' ? Number(opt.rule.multiplier) : null;
+                                            const isDirty = multVal > 0 && savedMult !== multVal;
+                                            const scaledCost = baseItems.length > 0 && multVal > 0 ? Math.round(baseTotalCost * multVal) : 0;
+                                            const showBaseRows = baseItems.length > 0 && multVal > 0;
+
+                                            return (
+                                                <div key={opt.id} className="p-4 rounded-2xl border border-slate-200 bg-slate-50/50 space-y-2.5">
+                                                    <div className="flex items-center justify-between gap-2">
+                                                        <div>
+                                                            <p className="font-black text-base text-slate-900">{opt.name}</p>
+                                                            <p className="text-[11px] font-bold text-slate-500">
+                                                                Venta: ${Number(opt.effectivePrice || 0).toLocaleString('es-CL')}
+                                                                {scaledCost > 0 && (
+                                                                    <span className="text-emerald-700 ml-2">
+                                                                        · Costo: ${scaledCost.toLocaleString('es-CL')}
+                                                                    </span>
+                                                                )}
+                                                            </p>
+                                                        </div>
+
+                                                        <div className="flex items-center gap-1.5 shrink-0">
+                                                            <span className="text-xs font-black text-slate-500">×</span>
+                                                            <input
+                                                                type="number"
+                                                                step="1"
+                                                                min="0.1"
+                                                                value={multStr}
+                                                                onChange={(e) => setUnitMultipliers((p) => ({ ...p, [opt.id]: e.target.value }))}
+                                                                placeholder="1"
+                                                                className="w-16 p-1.5 bg-white border border-slate-200 rounded-xl font-black text-xs text-center"
+                                                            />
+                                                            <span className="text-[10px] font-black uppercase text-slate-500">un</span>
+                                                            {isDirty && (
+                                                                <button
+                                                                    type="button"
+                                                                    disabled={saving}
+                                                                    onClick={() => void handleSaveUnitFormat(opt.id)}
+                                                                    className="px-2.5 py-1.5 rounded-xl bg-slate-900 text-white text-[10px] font-black uppercase"
+                                                                >
+                                                                    Guardar
+                                                                </button>
+                                                            )}
+                                                        </div>
+                                                    </div>
+
+                                                    {showBaseRows && (
+                                                        <div className="bg-white rounded-xl p-2.5 border border-slate-100 space-y-1 text-xs">
+                                                            {baseItems.map((bi, i) => {
+                                                                const scaledBaseQty = toBaseQty(Number(bi.quantity) || 0, bi.unit, bi.invUnit) * multVal;
+                                                                return (
+                                                                    <div key={i} className="flex justify-between text-slate-700">
+                                                                        <span>{bi.name}</span>
+                                                                        <span className="font-black text-slate-900">
+                                                                            {formatScaledQty(scaledBaseQty, bi.invUnit)}
+                                                                        </span>
+                                                                    </div>
+                                                                );
+                                                            })}
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            );
+                                        }
+
                                         const gramsVal = Number(formatInputs[opt.id]) || 0;
                                         const scale = baseWeightNum > 0 && gramsVal > 0 ? gramsVal / baseWeightNum : 1;
                                         const scaledCost = baseItems.length > 0 && baseWeightNum > 0 ? Math.round(baseTotalCost * scale) : 0;

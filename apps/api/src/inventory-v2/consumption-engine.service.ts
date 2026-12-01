@@ -966,7 +966,7 @@ export class ConsumptionEngineService {
             const rule = pickOptionRule(opt.id);
             const gRole = resolveModifierRole(opt.modifierGroup?.name, opt.modifierGroup?.displayName, opt.modifierGroup?.role);
             if (rule?.kind === 'MULTIPLIER') {
-                multiplier *= Math.max(1, Number(rule.multiplier) || 1);
+                multiplier *= Math.max(0.1, Number(rule.multiplier) || 1);
             }
             if (rule?.kind === 'NO_VEGGIE' || gRole === 'REMOVE') {
                 noVeggies = true;
