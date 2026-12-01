@@ -7,9 +7,10 @@ import { ShippingModule } from '../shipping/shipping.module';
 import { AvailabilityModule } from '../availability/availability.module';
 import { TuuModule } from '../payments/tuu.module';
 import { StoreSettingsModule } from '../store-settings/store-settings.module';
+import { PromotionsModule } from '../promotions/promotions.module';
 
 @Module({
-    imports: [InventoryModule, InventoryV2Module, ShippingModule, AvailabilityModule, TuuModule, StoreSettingsModule],
+    imports: [InventoryModule, InventoryV2Module, ShippingModule, AvailabilityModule, TuuModule, StoreSettingsModule, PromotionsModule],
     controllers: [SalesController],
     providers: [SalesService],
     exports: [SalesService],

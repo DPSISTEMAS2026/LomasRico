@@ -167,7 +167,8 @@ export default function SheetsTab({ inventory, onInventoryRefresh, initialProduc
 
     const hydrateSheet = (data: any) => {
         setActiveSheet(data);
-        setUsesCevicheRule(Boolean(data.usesCevicheRule));
+        const hasProteinGrp = (data.modifierGroups || []).some((g: any) => g.role === 'PROTEIN');
+        setUsesCevicheRule(hasProteinGrp && Boolean(data.usesCevicheRule));
         setBaseWeightGrams(data.baseRule?.weightGrams ? String(data.baseRule.weightGrams) : '');
         setBaseItems(toEditableItems(data.baseRule?.items || []));
 
@@ -175,13 +176,15 @@ export default function SheetsTab({ inventory, onInventoryRefresh, initialProduc
         for (const g of data.modifierGroups || []) {
             if (g.role !== 'SIZE' && g.role !== 'PORTION') continue;
             for (const o of g.options || []) {
-                if (o.rule?.weightGrams) {
+                if (o.inferredWeightGrams) {
+                    inputs[o.id] = String(o.inferredWeightGrams);
+                } else if (o.rule?.weightGrams) {
                     inputs[o.id] = String(o.rule.weightGrams);
                 } else {
-                    const m = String(o.name).match(/(\d+)/);
+                    const m = String(o.name).match(/(\d+(?:[.,]\d+)?)/);
                     if (m) {
-                        const num = Number(m[1]);
-                        inputs[o.id] = String(num <= 5 && /kg|kilo/i.test(o.name) ? num * 1000 : num);
+                        const num = Number(m[1].replace(',', '.'));
+                        inputs[o.id] = String(num <= 5 && /kg|kilo/i.test(o.name) ? Math.round(num * 1000) : Math.round(num));
                     } else {
                         inputs[o.id] = '';
                     }
@@ -243,37 +246,6 @@ export default function SheetsTab({ inventory, onInventoryRefresh, initialProduc
             setFeedback({ ok: true, text: 'Receta guardada' });
         } catch {
             setFeedback({ ok: false, text: 'Error al guardar la receta' });
-        } finally {
-            setSaving(false);
-        }
-    };
-
-    const saveFormatWeight = async (opt: any) => {
-        if (!activeSheet) return;
-        const grams = Number(formatInputs[opt.id]);
-        if (!grams || grams <= 0) {
-            setFeedback({ ok: false, text: 'Ingresa el peso en gramos (ej: 350)' });
-            return;
-        }
-        setSaving(true);
-        try {
-            const res = await authFetch(
-                `${API_URL}/inventory-v2/sheets/${activeSheet.product.id}/option/${opt.id}`,
-                {
-                    method: 'PUT',
-                    body: JSON.stringify({
-                        kind: 'SIZE_WEIGHT',
-                        weightGrams: grams,
-                        items: [],
-                    }),
-                },
-            );
-            if (!res.ok) throw new Error();
-            hydrateSheet(await res.json());
-            await loadSheets();
-            setFeedback({ ok: true, text: `Formato "${opt.name}" guardado en ${grams} g` });
-        } catch {
-            setFeedback({ ok: false, text: 'No se pudo guardar el formato' });
         } finally {
             setSaving(false);
         }
@@ -433,30 +405,23 @@ export default function SheetsTab({ inventory, onInventoryRefresh, initialProduc
                 {/* 1. RECETA DEL PRODUCTO */}
                 <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm space-y-4">
                     <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div className="flex flex-wrap items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-3">
                             <h3 className="text-lg font-black italic uppercase tracking-tighter text-slate-900">
                                 Receta base
                             </h3>
-                            <div className="flex bg-slate-100 p-1 rounded-xl gap-1">
-                                <button
-                                    type="button"
-                                    onClick={() => setUsesCevicheRule(false)}
-                                    className={`px-3 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider transition-all ${
-                                        !usesCevicheRule ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
-                                    }`}
-                                >
-                                    Receta fija
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={() => setUsesCevicheRule(true)}
-                                    className={`px-3 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider transition-all ${
-                                        usesCevicheRule ? 'bg-orange-500 text-white shadow-sm' : 'text-slate-600 hover:text-orange-600'
-                                    }`}
-                                >
-                                    Regla Ceviches
-                                </button>
-                            </div>
+                            {proteinGroups.length > 0 && (
+                                <label className="flex items-center gap-2 bg-slate-50 border border-slate-200 px-3 py-1.5 rounded-xl cursor-pointer select-none">
+                                    <input
+                                        type="checkbox"
+                                        checked={usesCevicheRule}
+                                        onChange={(e) => setUsesCevicheRule(e.target.checked)}
+                                        className="w-4 h-4 accent-orange-500 rounded"
+                                    />
+                                    <span className="text-[11px] font-black text-slate-800">
+                                        Proteínas por tamaño
+                                    </span>
+                                </label>
+                            )}
                         </div>
                         <div className="flex flex-wrap items-center gap-3">
                             {(usesCevicheRule || formatGroups.length > 0) && (
@@ -584,7 +549,7 @@ export default function SheetsTab({ inventory, onInventoryRefresh, initialProduc
                     </div>
                 </div>
 
-                {/* 2. TRASPOLACIÓN A FORMATOS / TAMAÑOS */}
+                {/* 2. FORMATOS / TAMAÑOS */}
                 {formatGroups.length > 0 && (
                     <div className="bg-white p-6 rounded-3xl border border-slate-100 shadow-sm space-y-4">
                         <h3 className="text-lg font-black italic uppercase tracking-tighter text-slate-900">
@@ -598,8 +563,9 @@ export default function SheetsTab({ inventory, onInventoryRefresh, initialProduc
                                     {g.options.map((opt: any) => {
                                         const gramsVal = Number(formatInputs[opt.id]) || 0;
                                         const scale = baseWeightNum > 0 && gramsVal > 0 ? gramsVal / baseWeightNum : 1;
-                                        const scaledCost = Math.round(baseTotalCost * scale);
-                                        const isSaved = opt.rule?.kind === 'SIZE_WEIGHT' && Number(opt.rule?.weightGrams) === gramsVal;
+                                        const scaledCost = baseItems.length > 0 && baseWeightNum > 0 ? Math.round(baseTotalCost * scale) : 0;
+                                        const showProteinRow = proteinGroups.length > 0 && usesCevicheRule && gramsVal > 0;
+                                        const showBaseRows = baseItems.length > 0 && baseWeightNum > 0 && gramsVal > 0;
 
                                         return (
                                             <div key={opt.id} className="p-4 rounded-2xl border border-slate-200 bg-slate-50/50 space-y-2.5">
@@ -616,39 +582,22 @@ export default function SheetsTab({ inventory, onInventoryRefresh, initialProduc
                                                         </p>
                                                     </div>
 
-                                                    <div className="flex items-center gap-1.5">
-                                                        <input
-                                                            type="number"
-                                                            value={formatInputs[opt.id] ?? ''}
-                                                            onChange={(e) => setFormatInputs((p) => ({ ...p, [opt.id]: e.target.value }))}
-                                                            placeholder="g"
-                                                            className="w-20 p-1.5 bg-white border border-slate-200 rounded-xl font-black text-xs text-center"
-                                                        />
-                                                        <span className="text-[10px] font-black text-slate-500">g</span>
-                                                        <button
-                                                            type="button"
-                                                            disabled={saving}
-                                                            onClick={() => saveFormatWeight(opt)}
-                                                            className={`px-2.5 py-1.5 rounded-xl text-[10px] font-black uppercase ${
-                                                                isSaved
-                                                                    ? 'bg-emerald-100 text-emerald-700'
-                                                                    : 'bg-slate-900 text-white hover:bg-orange-500'
-                                                            }`}
-                                                        >
-                                                            {isSaved ? 'Guardado' : 'Fijar'}
-                                                        </button>
-                                                    </div>
+                                                    {gramsVal > 0 && (
+                                                        <span className="px-2.5 py-1 rounded-xl bg-white border border-slate-200 text-[10px] font-black uppercase text-slate-700 shrink-0">
+                                                            {gramsVal.toLocaleString('es-CL')} g
+                                                        </span>
+                                                    )}
                                                 </div>
 
-                                                {baseItems.length > 0 && baseWeightNum > 0 && gramsVal > 0 ? (
+                                                {(showProteinRow || showBaseRows) && (
                                                     <div className="bg-white rounded-xl p-2.5 border border-slate-100 space-y-1 text-xs">
-                                                        {usesCevicheRule && (
-                                                            <div className="flex justify-between text-orange-700 pb-1 mb-1 border-b border-orange-100">
-                                                                <span>Proteínas (regla ceviche)</span>
-                                                                <span className="font-black">+{cevicheProteinGrams(gramsVal)} g</span>
+                                                        {showProteinRow && (
+                                                            <div className={`flex justify-between text-orange-700 ${showBaseRows ? 'pb-1 mb-1 border-b border-orange-100' : ''}`}>
+                                                                <span>Proteína</span>
+                                                                <span className="font-black">{cevicheProteinGrams(gramsVal)} g</span>
                                                             </div>
                                                         )}
-                                                        {baseItems.map((bi, i) => {
+                                                        {showBaseRows && baseItems.map((bi, i) => {
                                                             const scaledBaseQty = toBaseQty(Number(bi.quantity) || 0, bi.unit, bi.invUnit) * scale;
                                                             return (
                                                                 <div key={i} className="flex justify-between text-slate-700">
@@ -660,12 +609,6 @@ export default function SheetsTab({ inventory, onInventoryRefresh, initialProduc
                                                             );
                                                         })}
                                                     </div>
-                                                ) : (
-                                                    <p className="text-[11px] font-bold text-slate-400">
-                                                        {baseItems.length === 0
-                                                            ? 'Carga primero la receta base arriba para ver el cálculo.'
-                                                            : 'Define el peso base y los gramos de este formato para traspolar.'}
-                                                    </p>
                                                 )}
                                             </div>
                                         );
@@ -856,11 +799,6 @@ export default function SheetsTab({ inventory, onInventoryRefresh, initialProduc
                             </div>
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
-                            {s.hasBaseRule && s.usesCevicheRule && (
-                                <span className="px-2.5 py-1 rounded-full bg-orange-50 text-orange-700 text-[10px] font-black uppercase">
-                                    Regla Ceviches
-                                </span>
-                            )}
                             {s.hasBaseRule ? (
                                 <span className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-black uppercase flex items-center gap-1">
                                     <CheckCircle2 size={12} /> Receta ({s.baseItemsCount})

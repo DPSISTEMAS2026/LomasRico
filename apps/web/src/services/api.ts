@@ -111,11 +111,13 @@ export async function registerUser(data: any) {
 
 export type StoreStatus = {
     open: boolean;
+    closedToday?: boolean;
     opensAt: string;
     closesAt: string;
+    todayLabel?: string;
     ordersEnabled: boolean;
     deliveryEnabled?: boolean;
-    schedule?: { label: string; opensAt: string; closesAt: string }[];
+    schedule?: { label: string; opensAt: string; closesAt: string; closed?: boolean }[];
 };
 
 export async function getStoreStatus(): Promise<StoreStatus | null> {
@@ -207,7 +209,38 @@ export async function getUserOrders(userId: string) {
     return res.json();
 }
 
-export async function createSale(items: any[], options: { channel?: string, status?: string, userId?: string, shippingData?: any, contact?: { name: string, phone: string, email: string, marketing?: boolean } } = {}) {
+export interface ValidatedPromotion {
+    id: string;
+    code: string;
+    title: string;
+    description?: string | null;
+    discountType: string;
+    discountValue: number;
+    discountAmount: number;
+    freeShipping: boolean;
+    message: string;
+}
+
+export async function validatePromotionCode(params: {
+    code: string;
+    subtotal: number;
+    fulfillmentType: 'DELIVERY' | 'TAKEAWAY';
+    lines: { sellingProductId?: string | null; quantity: number; unitPrice?: number }[];
+}): Promise<ValidatedPromotion> {
+    const res = await fetch(`${API_URL}/promotions/validate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+        const msg = Array.isArray(data?.message) ? data.message.join(' ') : data?.message;
+        throw new Error(msg || 'Código de descuento no válido');
+    }
+    return data;
+}
+
+export async function createSale(items: any[], options: { channel?: string, status?: string, userId?: string, shippingData?: any, promotionCode?: string, contact?: { name: string, phone: string, email: string, marketing?: boolean } } = {}) {
     const payload = {
         channel: options.channel || 'WEB',
         items: items.map(i => ({

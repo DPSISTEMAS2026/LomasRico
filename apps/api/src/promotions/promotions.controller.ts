@@ -43,6 +43,24 @@ export class PromotionsController {
         return this.service.findByCode(code);
     }
 
+    @Public()
+    @Post('validate')
+    validateWithCart(
+        @Body() body: {
+            code: string;
+            subtotal: number;
+            fulfillmentType?: 'DELIVERY' | 'TAKEAWAY';
+            lines?: { sellingProductId?: string | null; quantity: number; unitPrice?: number }[];
+        },
+    ) {
+        return this.service.evaluateForOrder({
+            code: body?.code || '',
+            subtotal: Number(body?.subtotal) || 0,
+            fulfillmentType: body?.fulfillmentType,
+            lines: Array.isArray(body?.lines) ? body.lines : [],
+        });
+    }
+
     @Post()
     @UseGuards(JwtAuthGuard)
     create(@Body() body: any) {
@@ -62,8 +80,9 @@ export class PromotionsController {
         return this.service.remove(id);
     }
 
-    /** El canje lo registra caja/servidor; no se expone para que nadie agote los usos de un código. */
+    /** El canje lo registra caja/servidor; requiere sesión de manager. */
     @Post('redeem/:code')
+    @UseGuards(JwtAuthGuard)
     redeem(@Param('code') code: string) {
         return this.service.redeemCode(code);
     }

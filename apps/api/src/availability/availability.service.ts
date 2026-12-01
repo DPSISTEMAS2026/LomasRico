@@ -1,6 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
 import { isStrictInventoryEnabled } from '../config/flags';
+import { resolveModifierRole } from '@lomasrico/shared-types';
+import { parseWeightGramsFromLabel } from '../inventory-v2/consumption-engine.service';
 
 /**
  * AvailabilityService — Calcula la disponibilidad dinámica de productos
@@ -88,7 +90,7 @@ export class AvailabilityService {
         // 1. Obtener todo el inventario y reglas V2 de una vez
         const [allInventory, v2Rules, products] = await Promise.all([
             this.prisma.inventoryItem.findMany({
-                select: { id: true, name: true, currentStock: true, unit: true, trackStock: true },
+                select: { id: true, name: true, currentStock: true, unit: true, trackStock: true, isActive: true },
             }),
             (this.prisma as any).consumptionRule.findMany({
                 where: { sellingProductId: { not: null } },
@@ -99,6 +101,18 @@ export class AvailabilityService {
                 select: {
                     id: true,
                     name: true,
+                    productModifiers: {
+                        select: {
+                            modifierGroup: {
+                                select: {
+                                    name: true,
+                                    displayName: true,
+                                    role: true,
+                                    options: { where: { isActive: true }, select: { name: true } },
+                                },
+                            },
+                        },
+                    },
                     recipe: {
                         select: {
                             baseWeight: true,
@@ -120,7 +134,7 @@ export class AvailabilityService {
             name: i.name,
             stock: Number(i.currentStock),
             unit: i.unit,
-            trackStock: i.trackStock === true,
+            trackStock: i.isActive !== false && i.trackStock === true,
         }]));
 
         // Agrupar reglas V2 por producto (BASE / BASE_CEVICHE + tamaños SIZE_WEIGHT)
@@ -142,7 +156,19 @@ export class AvailabilityService {
         for (const product of products) {
             const v2Rule = v2BaseByProduct.get(product.id);
             if (v2Rule && Array.isArray(v2Rule.items) && v2Rule.items.length > 0) {
-                const minSizeW = v2MinSizeByProduct.get(product.id);
+                let minSizeW = v2MinSizeByProduct.get(product.id);
+                if (!minSizeW) {
+                    for (const pm of (product as any).productModifiers || []) {
+                        const mg = pm.modifierGroup;
+                        if (!mg) continue;
+                        const role = resolveModifierRole(mg.name, mg.displayName, mg.role);
+                        if (role !== 'SIZE' && role !== 'PORTION') continue;
+                        for (const opt of mg.options || []) {
+                            const w = parseWeightGramsFromLabel(opt.name);
+                            if (w && (!minSizeW || w < minSizeW)) minSizeW = w;
+                        }
+                    }
+                }
                 const scale = v2Rule.weightGrams > 0 && minSizeW ? minSizeW / v2Rule.weightGrams : 1;
                 result.set(product.id, this.calculateFromV2Rule(product.id, v2Rule.items, scale, stockMap));
             } else {
@@ -387,13 +413,13 @@ export class AvailabilityService {
         // Cargar stock si no se proporcionó
         if (!stockMap) {
             const allInventory = await this.prisma.inventoryItem.findMany({
-                select: { id: true, name: true, currentStock: true, unit: true, trackStock: true }
+                select: { id: true, name: true, currentStock: true, unit: true, trackStock: true, isActive: true }
             });
             stockMap = new Map(allInventory.map(i => [i.id, {
                 name: i.name,
                 stock: Number(i.currentStock),
                 unit: i.unit,
-                trackStock: i.trackStock === true,
+                trackStock: i.isActive !== false && i.trackStock === true,
             }]));
         }
 

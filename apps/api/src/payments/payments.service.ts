@@ -349,6 +349,14 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
             });
             if (claim.count === 0) return false;
 
+            const promoMeta = (sale.shippingData as any)?.promotion;
+            if (promoMeta?.id) {
+                await tx.promotion.updateMany({
+                    where: { id: promoMeta.id },
+                    data: { currentUses: { increment: 1 } },
+                });
+            }
+
             const loyalty = (sale.shippingData as any)?.loyalty;
             if (sale.userId && loyalty) {
                 const customer = await tx.user.findUnique({ where: { id: sale.userId }, select: { role: true, loyaltyPoints: true } });
@@ -443,13 +451,14 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
 
             let deductedIds: string[] = [];
             if (requirements.size > 0 && (await isStrictInventoryEnabled(tx))) {
-                const itemIds = [...requirements.keys()];
-                deductedIds = itemIds;
-                // Lock rows para prevenir race conditions con POS
+                const itemIds = [...requirements.keys()].sort();
+                // Lock rows en orden determinístico para prevenir race conditions / deadlocks con POS
                 const lockedItems: any[] = await tx.$queryRawUnsafe(
                     `SELECT id, name, "currentStock" FROM "InventoryItem" WHERE id IN (${itemIds.map((_: any, i: number) => `$${i + 1}`).join(',')}) FOR UPDATE`,
                     ...itemIds
                 );
+                const existingIds = new Set(lockedItems.map((li) => li.id));
+                deductedIds = [...existingIds];
 
                 // Verificar stock (si no hay suficiente, loguear warning pero continuar — pago ya fue aprobado)
                 for (const lockedItem of lockedItems) {
@@ -459,8 +468,9 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
                     }
                 }
 
-                // Descontar inventario
+                // Descontar inventario (solo ítems que aún existen)
                 for (const [itemId, qty] of requirements.entries()) {
+                    if (!existingIds.has(itemId)) continue;
                     await tx.inventoryItem.update({
                         where: { id: itemId },
                         data: {

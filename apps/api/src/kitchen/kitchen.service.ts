@@ -52,26 +52,19 @@ export class KitchenService {
 
     /**
      * Versión de cocina basada en DB (sirve con varias instancias de API).
-     * Cambia cuando entra/cambia un ticket activo.
+     * Cambia cuando entra, avanza de estado, se entrega o se anula un ticket activo.
      */
     async getLiveVersion(): Promise<string> {
-        const latest = await (this.prisma as any).kitchenTicket.findFirst({
+        const active: { id: string; status: string }[] = await (this.prisma as any).kitchenTicket.findMany({
             where: {
                 status: { notIn: [TicketStatus.DELIVERED] },
                 sale: { status: { not: OrderStatus.CANCELLED } },
             },
-            orderBy: { updatedAt: 'desc' },
-            select: { updatedAt: true, id: true },
+            orderBy: { createdAt: 'desc' },
+            select: { id: true, status: true },
         });
-        const count = await (this.prisma as any).kitchenTicket.count({
-            where: {
-                status: { notIn: [TicketStatus.DELIVERED] },
-                sale: { status: { not: OrderStatus.CANCELLED } },
-            },
-        });
-        const ts = latest?.updatedAt ? new Date(latest.updatedAt).getTime() : 0;
-        const id = latest?.id ? String(latest.id).slice(0, 8) : '0';
-        return `${ts}.${count}.${id}`;
+        if (!active.length) return '0';
+        return `${active.length}:${active.map((t) => `${t.id.slice(0, 6)}.${t.status[0]}`).join(',')}`;
     }
 
     /**

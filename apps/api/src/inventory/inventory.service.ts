@@ -104,18 +104,22 @@ export class InventoryService {
     }
 
     async create(data: any) {
+        const name = String(data.name || '').trim();
+        if (!name) throw new BadRequestException('Ingresa el nombre del insumo');
         const category = String(data.category || 'GENERAL').trim().toUpperCase() || 'GENERAL';
+        const initialStock = Math.max(0, parseFloat(data.currentStock) || 0);
+        const initialCost = Math.max(0, parseFloat(data.costPerUnit) || 0);
         const dbItem = await this.tryPrisma<any>(() => (this.prisma as any).inventoryItem.create({
             data: {
-                name: String(data.name || '').trim(),
+                name,
                 type: data.type || 'RAW',
                 unit: data.unit || 'UN',
                 category,
-                currentStock: parseFloat(data.currentStock) || 0,
-                costPerUnit: parseFloat(data.costPerUnit) || 0,
+                currentStock: initialStock,
+                costPerUnit: initialCost,
                 role: data.role || 'BASE',
-                minStockThreshold: data.minStockThreshold !== undefined ? (parseFloat(data.minStockThreshold) || 0) : 5,
-                targetStock: data.targetStock !== undefined ? (parseFloat(data.targetStock) || 0) : 0,
+                minStockThreshold: data.minStockThreshold !== undefined ? Math.max(0, parseFloat(data.minStockThreshold) || 0) : 5,
+                targetStock: data.targetStock !== undefined ? Math.max(0, parseFloat(data.targetStock) || 0) : 0,
                 trackStock: data.trackStock === true,
                 supplier: data.supplier ? String(data.supplier).trim() : null,
                 isActive: true,
@@ -126,14 +130,13 @@ export class InventoryService {
             throw new InternalServerErrorException('No se pudo crear el item en la base de datos');
         }
 
-        const initialCost = parseFloat(data.costPerUnit) || 0;
         if (initialCost > 0) {
             await this.tryPrisma(() => (this.prisma as any).stockMovement.create({
                 data: {
                     inventoryItemId: dbItem.id,
-                    quantity: parseFloat(data.currentStock) || 0,
+                    quantity: initialStock,
                     unitCost: initialCost,
-                    reason: (parseFloat(data.currentStock) || 0) > 0 ? 'RESTOCK' : 'PRICE_UPDATE',
+                    reason: initialStock > 0 ? 'RESTOCK' : 'PRICE_UPDATE',
                     note: `Precio inicial $${Math.round(initialCost).toLocaleString('es-CL')}`,
                 },
             }));
@@ -220,14 +223,24 @@ export class InventoryService {
     }
 
     async restock(id: string, quantity: number, unitCost: number, meta?: { note?: string; actorName?: string }) {
+        const qty = Number(quantity);
+        if (!Number.isFinite(qty) || qty <= 0) {
+            throw new BadRequestException('La cantidad a reponer debe ser mayor a 0');
+        }
+        const costNum = Number(unitCost);
+        if (unitCost !== undefined && unitCost !== null && (!Number.isFinite(costNum) || costNum < 0)) {
+            throw new BadRequestException('El costo unitario no puede ser negativo');
+        }
+
         const item = await this.findOne(id);
         if (!item) throw new NotFoundException('Item no encontrado');
 
         const oldStock = (item.currentStock as number) || 0;
-        const newStock = oldStock + quantity;
+        const newStock = oldStock + qty;
 
         // Último precio de compra: si se ingresa un costo > 0, se usa como nuevo costo unitario
-        const newCost = unitCost > 0 ? unitCost : (item.costPerUnit as number);
+        const validCost = Number.isFinite(costNum) && costNum > 0 ? costNum : 0;
+        const newCost = validCost > 0 ? validCost : (item.costPerUnit as number);
 
         const updated = await this.update(id, {
             currentStock: newStock,
@@ -237,10 +250,10 @@ export class InventoryService {
         await this.tryPrisma(() => (this.prisma as any).stockMovement.create({
             data: {
                 inventoryItemId: id,
-                quantity: quantity,
-                unitCost: unitCost > 0 ? unitCost : null,
+                quantity: qty,
+                unitCost: validCost > 0 ? validCost : null,
                 reason: 'RESTOCK',
-                note: meta?.note || (unitCost > 0 ? `Compra a $${Math.round(unitCost).toLocaleString('es-CL')}` : 'Reposición de stock'),
+                note: meta?.note || (validCost > 0 ? `Compra a $${Math.round(validCost).toLocaleString('es-CL')}` : 'Reposición de stock'),
                 actorName: meta?.actorName || null,
             }
         }));
@@ -250,7 +263,7 @@ export class InventoryService {
 
     async getAlerts() {
         const criticalItems = await this.tryPrisma(() => (this.prisma as any).inventoryItem.findMany({
-            where: { currentStock: { lte: 10 } },
+            where: { isActive: true, currentStock: { lte: 10 } },
             take: 5,
             orderBy: { currentStock: 'asc' }
         }));
@@ -422,7 +435,10 @@ export class InventoryService {
         const item = await this.findOne(id);
         if (!item) throw new NotFoundException('Ingrediente no encontrado');
 
-        if (quantity <= 0) throw new NotFoundException('La cantidad debe ser positiva');
+        const qty = Number(quantity);
+        if (!Number.isFinite(qty) || qty <= 0) {
+            throw new BadRequestException('La cantidad de merma debe ser positiva');
+        }
 
         const validReasons = ['EXPIRED', 'DAMAGED', 'OVERPRODUCTION', 'SPILL', 'OTHER'];
         if (!validReasons.includes(reason)) {
@@ -430,8 +446,8 @@ export class InventoryService {
         }
 
         const oldStock = Number(item.currentStock) || 0;
-        const newStock = Math.max(0, oldStock - quantity);
-        const wasteCost = quantity * (Number(item.costPerUnit) || 0);
+        const newStock = Math.max(0, oldStock - qty);
+        const wasteCost = qty * (Number(item.costPerUnit) || 0);
 
         // Descontar stock
         await this.tryPrisma(() => (this.prisma as any).inventoryItem.update({
@@ -443,18 +459,18 @@ export class InventoryService {
         await this.tryPrisma(() => (this.prisma as any).stockMovement.create({
             data: {
                 inventoryItemId: id,
-                quantity: -quantity,
+                quantity: -qty,
                 reason: `WASTE_${reason}`,
                 note: note || `Merma (${reason})`,
             },
         }));
 
-        this.logger.warn(`🗑️ MERMA: ${item.name} — ${quantity} ${item.unit} (${reason}) — Pérdida: $${Math.round(wasteCost)}`);
+        this.logger.warn(`🗑️ MERMA: ${item.name} — ${qty} ${item.unit} (${reason}) — Pérdida: $${Math.round(wasteCost)}`);
 
         return {
             success: true,
             item: item.name,
-            quantityLost: quantity,
+            quantityLost: qty,
             reason,
             note,
             previousStock: oldStock,
@@ -470,6 +486,11 @@ export class InventoryService {
      * El item debe tener una productionRecipe asociada.
      */
     async produceSubRecipe(id: string, batches: number = 1) {
+        const batchCount = Number(batches);
+        if (!Number.isFinite(batchCount) || batchCount <= 0) {
+            throw new BadRequestException('La cantidad de tandas debe ser mayor a 0');
+        }
+
         const item: any = await this.tryPrisma(() => (this.prisma as any).inventoryItem.findUnique({
             where: { id },
             include: {
@@ -487,14 +508,17 @@ export class InventoryService {
         }
 
         const recipe = item.productionRecipe;
+        if (!recipe.items || recipe.items.length === 0) {
+            throw new BadRequestException(`"${item.name}" aún no tiene ingredientes en su receta. Edita la fórmula primero.`);
+        }
         const deductions: { name: string; qty: number; unit: string }[] = [];
         const yieldPerBatch = Number(recipe.baseWeight) || 1;
-        const totalProduced = yieldPerBatch * batches;
+        const totalProduced = yieldPerBatch * batchCount;
 
         await this.prisma.$transaction(async (tx: any) => {
             // Descontar ingredientes base
             for (const recipeItem of recipe.items) {
-                const totalQty = Number(recipeItem.quantity) * batches;
+                const totalQty = Number(recipeItem.quantity) * batchCount;
                 const ingredient = recipeItem.ingredient;
 
                 await tx.inventoryItem.update({
@@ -527,17 +551,17 @@ export class InventoryService {
                     quantity: totalProduced,
                     reason: 'PRODUCTION',
                     referenceId: item.id,
-                    note: `Producción: ${batches} lote(s) = +${totalProduced} ${item.unit}`,
+                    note: `Producción: ${batchCount} lote(s) = +${totalProduced} ${item.unit}`,
                 },
             });
         });
 
-        this.logger.log(`🏭 PRODUCCIÓN: ${item.name} x${batches} — +${totalProduced} ${item.unit}`);
+        this.logger.log(`🏭 PRODUCCIÓN: ${item.name} x${batchCount} — +${totalProduced} ${item.unit}`);
 
         return {
             success: true,
             produced: item.name,
-            batches,
+            batches: batchCount,
             totalProduced,
             unit: item.unit,
             ingredientsUsed: deductions,
@@ -562,6 +586,9 @@ export class InventoryService {
         for (const row of inputs) {
             const ing = byId.get(row.ingredientId);
             if (!ing) throw new BadRequestException(`Ingrediente no encontrado: ${row.ingredientId}`);
+            if (ing.id === item.id) {
+                throw new BadRequestException(`Una preparación no puede incluirse a sí misma (${item.name})`);
+            }
             const qty = convertToInventoryUnit(row.quantity, row.unit, ing.unit);
             if (qty > 0) {
                 preparedItems.push({ ingredientId: ing.id, quantity: qty, role: row.role || 'BASE' });

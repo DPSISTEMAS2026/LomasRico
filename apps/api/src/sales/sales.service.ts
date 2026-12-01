@@ -13,6 +13,7 @@ import { ValidateSaleItemDto } from './dto/validate-item.dto';
 import { modifierPricingByItem, validQuantity } from '../common/modifier-pricing';
 import { TuuTerminalService, cardTerminalEnabled } from '../payments/tuu-terminal.service';
 import { findOpenCashierShift } from '../shifts/shift-routing';
+import { PromotionsService, EvaluatedPromotion } from '../promotions/promotions.service';
 
 // USAMOS ENUMS COMO STRINGS PARA EVITAR ERRORES DE REGENERACION
 const OrderStatus = {
@@ -44,6 +45,7 @@ export class SalesService {
         private audit: AuditService,
         private terminal: TuuTerminalService,
         private inventoryAlerts: InventoryAlertsService,
+        private promotionsService: PromotionsService,
     ) { }
 
     async validateItem(dto: ValidateSaleItemDto) {
@@ -337,6 +339,28 @@ export class SalesService {
             computedShippingCost = Number(shippingData.cost);
         }
 
+        // --- EVALUAR CUPÓN PROMOCIONAL (validación 100% servidor sobre subtotal de productos) ---
+        const rawPromoCode = String((createSaleDto as any).promotionCode || '').trim().toUpperCase();
+        const resolvedFulfillment = fulfillmentType || (channel === 'WEB' && shippingData?.address ? 'DELIVERY' : 'TAKEAWAY');
+        let appliedPromo: EvaluatedPromotion | null = null;
+        if (rawPromoCode) {
+            appliedPromo = await this.promotionsService.evaluateForOrder({
+                code: rawPromoCode,
+                subtotal: totalAmount,
+                fulfillmentType: resolvedFulfillment as 'DELIVERY' | 'TAKEAWAY',
+                lines: processedItems.map((pi) => ({
+                    sellingProductId: pi.productId,
+                    quantity: pi.quantity,
+                    unitPrice: pi.priceUnit,
+                })),
+            });
+            if (appliedPromo.freeShipping && shippingData) {
+                shippingData.originalCost = computedShippingCost;
+                computedShippingCost = 0;
+                shippingData.cost = 0;
+            }
+        }
+
         // --- APPLY DISCOUNT (solo sobre subtotal de productos, NO sobre envío) ---
         const { discount, discountType } = createSaleDto as any;
         let discountValue = 0;
@@ -347,6 +371,11 @@ export class SalesService {
                 discountValue = Math.round(discount);
             }
             totalAmount = Math.max(0, totalAmount - discountValue);
+        }
+        if (appliedPromo && appliedPromo.discountAmount > 0) {
+            const promoDiscount = Math.min(totalAmount, appliedPromo.discountAmount);
+            discountValue += promoDiscount;
+            totalAmount = Math.max(0, totalAmount - promoDiscount);
         }
 
         // --- LOYALTY POINTS REDEMPTION (1 punto = $1 CLP) ---
@@ -393,8 +422,23 @@ export class SalesService {
             ? await this.terminal.assertPaid((createSaleDto as any).terminalPaymentKey, totalAmount + tipAmount)
             : null;
         const savedMethod = terminalPayment?.method || paymentMethod;
-        const saleShipping = terminalPayment || tipMeta
-            ? { ...(shippingData || {}), ...(terminalPayment ? { terminalPayment } : {}), ...(tipMeta ? { tip: tipMeta } : {}) }
+        const promoMeta = appliedPromo
+            ? {
+                id: appliedPromo.id,
+                code: appliedPromo.code,
+                title: appliedPromo.title,
+                discountType: appliedPromo.discountType,
+                discountAmount: appliedPromo.discountAmount,
+                freeShipping: appliedPromo.freeShipping,
+            }
+            : undefined;
+        const saleShipping = terminalPayment || tipMeta || promoMeta
+            ? {
+                ...(shippingData || {}),
+                ...(terminalPayment ? { terminalPayment } : {}),
+                ...(tipMeta ? { tip: tipMeta } : {}),
+                ...(promoMeta ? { promotion: promoMeta } : {}),
+            }
             : shippingData;
 
         // Transaction (timeout extendido para pedidos con modificadores dinámicos)
@@ -405,30 +449,39 @@ export class SalesService {
             if (channel === 'POS' && operator) {
                 if (finalShiftId) {
                     const shift = await tx.cashShift.findUnique({ where: { id: finalShiftId }, select: { status: true, cashierId: true } });
-                    if (!shift || shift.status !== 'OPEN') throw new BadRequestException('El turno de caja está cerrado. Recarga la página.');
-                    if (!operatorIsManager && shift.cashierId !== operator.id) throw new BadRequestException('Este turno es de otro cajero');
+                    if (!shift || shift.status !== 'OPEN') {
+                        if (operatorIsManager) {
+                            finalShiftId = undefined;
+                        } else {
+                            throw new BadRequestException('El turno de caja está cerrado. Recarga la página.');
+                        }
+                    } else if (!operatorIsManager && shift.cashierId !== operator.id) {
+                        throw new BadRequestException('Este turno es de otro cajero');
+                    }
                 } else if (!operatorIsManager) {
                     throw new BadRequestException('Abre la caja antes de cobrar');
                 }
             }
             const shiftOwnerId = operator?.id || userId;
 
-            // Si es POS y no hay shiftId, verificar si es DUEÑO para auto-gestionar el turno
+            // Si es POS y no hay shiftId, verificar si es DUEÑO/ADMIN para auto-gestionar el turno
             if (channel === 'POS' && !finalShiftId && shiftOwnerId) {
                 const user = await tx.user.findUnique({ where: { id: shiftOwnerId } });
                 if (user && (user.role === 'OWNER' || user.role === 'ADMIN')) {
-                    // Buscar turno abierto del dueño o crear uno permanente
+                    // Buscar turno abierto del dueño/admin o crear uno permanente
                     let ownerShift = await tx.cashShift.findFirst({
                         where: { cashierId: shiftOwnerId, status: 'OPEN' }
                     });
 
                     if (!ownerShift) {
-                        // Crear turno automático si no hay uno
-                        const cashRegister = await tx.cashRegister.findFirst({ where: { name: 'Caja Principal' } });
+                        let cashRegister = await tx.cashRegister.findFirst({ where: { name: 'Caja Principal' } });
+                        if (!cashRegister) {
+                            cashRegister = await tx.cashRegister.create({ data: { name: 'Caja Principal', isOpen: true } });
+                        }
                         ownerShift = await tx.cashShift.create({
                             data: {
                                 cashierId: shiftOwnerId,
-                                cashRegisterId: cashRegister?.id || 'default',
+                                cashRegisterId: cashRegister.id,
                                 status: 'OPEN',
                                 startAmount: 0,
                                 openingTime: new Date(),
@@ -483,8 +536,12 @@ export class SalesService {
                     paymentStatus: initialStatus === 'CONFIRMED' ? 'APPROVED' : 'PENDING',
                     shiftId: finalShiftId || undefined,
                     discount: discountValue,
-                    discountType: discountType || 'FIXED',
-                    discountReason: (createSaleDto as any).discountReason || 'POS Discount',
+                    discountType: appliedPromo && !(discount && discount > 0) && appliedPromo.discountType === 'PERCENT'
+                        ? 'PERCENT'
+                        : (discountType || 'FIXED'),
+                    discountReason: appliedPromo
+                        ? `CUPON:${appliedPromo.code}`
+                        : ((createSaleDto as any).discountReason || (discountValue > 0 ? 'POS Discount' : null)),
                     note: (createSaleDto as any).note,
                     fulfillmentType: fulfillmentType || (channel === 'WEB' && shippingData ? 'DELIVERY' : 'TAKEAWAY'),
                     tableId: tableId || undefined,
@@ -520,21 +577,29 @@ export class SalesService {
             // Las ventas WEB empiezan en PENDING hasta que MercadoPago aprueba el pago
             const isPending = (initialStatus || OrderStatus.CONFIRMED) === 'PENDING';
 
+            if (!isPending && appliedPromo) {
+                await tx.promotion.updateMany({
+                    where: { id: appliedPromo.id },
+                    data: { currentUses: { increment: 1 } },
+                });
+            }
+
             if (!isPending) {
                 // ✅ LOCK + VERIFY: Usa SELECT FOR UPDATE para prevenir race conditions
                 // Si POS y Web intentan comprar el último producto, solo la primera pasa.
-                const itemIds = [...totalRequirements.keys()];
+                const itemIds = [...totalRequirements.keys()].sort();
                 
                 // Canales externos ya fueron aceptados por la plataforma → solo alertar, no bloquear
                 const isExternalChannel = channel === 'UBER_EATS' || channel === 'PEDIDOS_YA';
 
                 const strictInventory = await isStrictInventoryEnabled(tx);
                 if (strictInventory && itemIds.length > 0) {
-                    // Lock rows — la segunda transacción esperará hasta que la primera haga commit
+                    // Lock rows en orden determinístico para evitar deadlocks entre POS y WEB
                     const lockedItems: any[] = await tx.$queryRawUnsafe(
                         `SELECT id, name, "currentStock", "trackStock" FROM "InventoryItem" WHERE id IN (${itemIds.map((_: any, i: number) => `$${i + 1}`).join(',')}) FOR UPDATE`,
                         ...itemIds
                     );
+                    const existingIds = new Set(lockedItems.map((li) => li.id));
 
                     // Verificar stock con los datos lockeados (solo bloquea ítems con trackStock activo)
                     for (const lockedItem of lockedItems) {
@@ -556,8 +621,9 @@ export class SalesService {
                         }
                     }
 
-                    // Deduct inventory (safe — rows are locked)
+                    // Deduct inventory (safe — rows are locked y existen)
                     for (const [itemId, qty] of totalRequirements.entries()) {
+                        if (!existingIds.has(itemId)) continue;
                         await tx.inventoryItem.update({
                             where: { id: itemId },
                             data: {

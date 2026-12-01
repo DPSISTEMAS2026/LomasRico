@@ -1,13 +1,13 @@
 'use client';
 
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { getShippingQuote, getUserAddresses, addUserAddress, createPaymentPreference, API_URL, createSale, getStoreStatus, type StoreStatus } from '../../services/api';
+import { getShippingQuote, getUserAddresses, addUserAddress, createPaymentPreference, API_URL, createSale, getStoreStatus, validatePromotionCode, type StoreStatus, type ValidatedPromotion } from '../../services/api';
 import { WEB_DELIVERY_PAUSED_MESSAGE } from '@lomasrico/shared-types';
 import { CHECKOUT_CONTACT } from './AuthModal';
 import { useAuth } from '../../context/AuthContext';
 import { useCart } from '../../context/CartContext';
 import { useTableSession } from '../../context/TableSessionContext';
-import { CheckCircle2, MapPin, Plus, Loader2, ShoppingBag, X, Trash2, ArrowRight, Store, Truck, LogIn, ChevronLeft, ChevronRight as ChevronRightIcon, Instagram, Clock } from 'lucide-react';
+import { CheckCircle2, MapPin, Plus, Loader2, ShoppingBag, X, Trash2, ArrowRight, Store, Truck, LogIn, ChevronLeft, ChevronRight as ChevronRightIcon, Instagram, Clock, Tag } from 'lucide-react';
 import AddressAutocomplete from '../common/AddressAutocomplete';
 import { initMercadoPago, Wallet } from '@mercadopago/sdk-react';
 import { cleanModifierLabel, CLOUDINARY_THUMB, cloudinaryTransform, LOCATION, packChoiceFromModifiers, saleLineTitle } from '@lomasrico/shared-types';
@@ -59,6 +59,10 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
     const [showClosedPopup, setShowClosedPopup] = useState(false);
     const [contact, setContact] = useState({ name: '', phone: '', email: '', marketing: false });
     const [store, setStore] = useState<StoreStatus | null>(null);
+    const [promoInput, setPromoInput] = useState('');
+    const [appliedPromo, setAppliedPromo] = useState<ValidatedPromotion | null>(null);
+    const [promoLoading, setPromoLoading] = useState(false);
+    const [promoError, setPromoError] = useState('');
     const closed = !dineIn && !!store && (!store.open || !store.ordersEnabled);
     const closedByHours = closed && !!store?.ordersEnabled;
     const closedByOwner = closed && store && !store.ordersEnabled;
@@ -281,8 +285,80 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
         }
     };
 
-    const finalTotal = total + (deliveryType === 'delivery' ? (shippingQuote?.cost || 0) : 0);
+    const baseShipping = deliveryType === 'delivery' ? (Number(shippingQuote?.cost) || 0) : 0;
+    const effectiveShipping = appliedPromo?.freeShipping ? 0 : baseShipping;
+    const promoDiscount = appliedPromo?.discountAmount || 0;
+    const finalTotal = Math.max(0, total - promoDiscount) + effectiveShipping;
     const canPay = (deliveryType === 'pickup') || (status === 'ready');
+
+    const handleApplyPromo = async () => {
+        const code = promoInput.trim().toUpperCase();
+        if (!code || items.length === 0) return;
+        setPromoLoading(true);
+        setPromoError('');
+        try {
+            const validated = await validatePromotionCode({
+                code,
+                subtotal: total,
+                fulfillmentType: deliveryType === 'delivery' ? 'DELIVERY' : 'TAKEAWAY',
+                lines: items.map((i) => ({
+                    sellingProductId: i.productId,
+                    quantity: i.quantity,
+                    unitPrice: i.price,
+                })),
+            });
+            setAppliedPromo(validated);
+            setPromoInput(validated.code);
+            setPreferenceId(null);
+        } catch (e: any) {
+            setAppliedPromo(null);
+            setPromoError(e?.message || 'Código no válido');
+        } finally {
+            setPromoLoading(false);
+        }
+    };
+
+    const clearAppliedPromo = () => {
+        setAppliedPromo(null);
+        setPromoInput('');
+        setPromoError('');
+        setPreferenceId(null);
+    };
+
+    useEffect(() => {
+        if (items.length === 0) {
+            if (appliedPromo || promoError) {
+                setAppliedPromo(null);
+                setPromoError('');
+            }
+            return;
+        }
+        if (!isOpen || dineIn || !appliedPromo?.code) return;
+        let active = true;
+        validatePromotionCode({
+            code: appliedPromo.code,
+            subtotal: total,
+            fulfillmentType: deliveryType === 'delivery' ? 'DELIVERY' : 'TAKEAWAY',
+            lines: items.map((i) => ({
+                sellingProductId: i.productId,
+                quantity: i.quantity,
+                unitPrice: i.price,
+            })),
+        })
+            .then((validated) => {
+                if (active) setAppliedPromo(validated);
+            })
+            .catch((e: any) => {
+                if (active) {
+                    setAppliedPromo(null);
+                    setPromoError(e?.message || 'El cupón dejó de aplicar al pedido actual');
+                }
+            });
+        return () => {
+            active = false;
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [total, deliveryType, items.length, isOpen, dineIn]);
 
     const handleDeliveryTypeChange = (type: 'delivery' | 'pickup') => {
         if (type === 'delivery' && store?.deliveryEnabled === false) return;
@@ -335,6 +411,7 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
             // Create sale first
             const sale = await createSale(items, {
                 contact,
+                promotionCode: appliedPromo?.code,
                 shippingData: deliveryType === 'delivery' ? {
                     address: address,
                     coordinates: coordinates
@@ -356,10 +433,9 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
             const preferenceId = pref.preferenceId || pref.id;
             const initPoint = typeof pref.initPoint === 'string' ? pref.initPoint : '';
             try { sessionStorage.setItem('lr_pending_web_order', sale.id); } catch { /* navegador privado */ }
-            const shipping = deliveryType === 'delivery' ? Number(shippingQuote?.cost) || 0 : 0;
             rememberPurchase({
                 orderId: sale.id,
-                value: Math.round(total + shipping),
+                value: Math.round(finalTotal),
                 contents: items.map((item) => ({
                     id: item.productId,
                     quantity: Math.max(1, Number(item.quantity) || 1),
@@ -802,14 +878,85 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
                     )}
 
                     <div className="mt-auto pt-6 border-t border-slate-200/50 space-y-4">
+                        {!appliedPromo ? (
+                            <form
+                                onSubmit={(e) => {
+                                    e.preventDefault();
+                                    void handleApplyPromo();
+                                }}
+                                className="space-y-1.5"
+                            >
+                                <div className="flex items-center gap-2 bg-white rounded-2xl border border-slate-200 p-1.5 pl-3 focus-within:border-slate-900 transition-colors">
+                                    <Tag size={15} className="text-slate-500 shrink-0" />
+                                    <input
+                                        value={promoInput}
+                                        onChange={(e) => {
+                                            setPromoInput(e.target.value.toUpperCase());
+                                            if (promoError) setPromoError('');
+                                        }}
+                                        placeholder="Código de descuento"
+                                        disabled={items.length === 0 || promoLoading}
+                                        className="min-w-0 flex-1 bg-transparent text-xs font-black uppercase tracking-wider text-slate-900 outline-none placeholder:normal-case placeholder:font-semibold placeholder:text-slate-400"
+                                    />
+                                    <button
+                                        type="submit"
+                                        disabled={!promoInput.trim() || items.length === 0 || promoLoading}
+                                        className="px-3.5 py-2 rounded-xl bg-slate-900 text-white text-[10px] font-black uppercase tracking-wider hover:bg-[#f2642e] disabled:opacity-40 transition-colors shrink-0"
+                                    >
+                                        {promoLoading ? <Loader2 size={14} className="animate-spin" /> : 'Aplicar'}
+                                    </button>
+                                </div>
+                                {promoError && (
+                                    <p className="text-[11px] font-bold text-red-600 px-1">{promoError}</p>
+                                )}
+                            </form>
+                        ) : (
+                            <div className="bg-emerald-50 border border-emerald-200 rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-2 min-w-0">
+                                    <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
+                                    <div className="min-w-0">
+                                        <p className="text-xs font-black uppercase tracking-wider text-emerald-900 truncate">
+                                            {appliedPromo.code}
+                                        </p>
+                                        <p className="text-[11px] font-semibold text-emerald-700 truncate">
+                                            {appliedPromo.message}
+                                        </p>
+                                    </div>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={clearAppliedPromo}
+                                    className="text-[10px] font-black uppercase text-slate-700 hover:text-red-600 px-2 py-1 rounded-lg shrink-0"
+                                >
+                                    Quitar
+                                </button>
+                            </div>
+                        )}
+
                         <div className="space-y-2">
                             <div className="flex justify-between text-xs font-bold uppercase text-slate-900">
                                 <span>Subtotal</span>
                                 <span className="text-[#f2642e]">${total.toLocaleString('es-CL')}</span>
                             </div>
+                            {promoDiscount > 0 && (
+                                <div className="flex justify-between text-xs font-bold uppercase text-emerald-700">
+                                    <span>Descuento ({appliedPromo?.code})</span>
+                                    <span>-${promoDiscount.toLocaleString('es-CL')}</span>
+                                </div>
+                            )}
                             <div className="flex justify-between text-xs font-bold uppercase text-slate-900">
                                 <span>Envío</span>
-                                <span className="text-[#f2642e]">{deliveryType === 'pickup' ? 'Gratis (Retiro)' : (shippingQuote && Number.isFinite(Number(shippingQuote.cost)) ? (Number(shippingQuote.cost) === 0 ? 'Gratis' : `$${Number(shippingQuote.cost).toLocaleString('es-CL')}`) : '--')}</span>
+                                <span className="text-[#f2642e]">
+                                    {deliveryType === 'pickup'
+                                        ? 'Gratis (Retiro)'
+                                        : appliedPromo?.freeShipping
+                                        ? 'Gratis (Cupón)'
+                                        : shippingQuote && Number.isFinite(Number(shippingQuote.cost))
+                                        ? Number(shippingQuote.cost) === 0
+                                            ? 'Gratis'
+                                            : `$${Number(shippingQuote.cost).toLocaleString('es-CL')}`
+                                        : '--'}
+                                </span>
                             </div>
                         </div>
 
@@ -897,11 +1044,13 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
                         </h2>
                         <p className="mt-3 text-sm font-bold text-slate-800 leading-relaxed">
                             {closedByHours
-                                ? `Recibimos pedidos web de ${store?.opensAt} a ${store?.closesAt}. Mientras tanto, visitanos en ${LOCATION.address} o síguenos en redes para novedades y promos.`
+                                ? store?.closedToday || !store?.opensAt
+                                    ? `Hoy${store?.todayLabel ? ` (${store.todayLabel})` : ''} no estamos recibiendo pedidos web. Visítanos en ${LOCATION.address} o síguenos en redes para novedades y promos.`
+                                    : `Recibimos pedidos web de ${store?.opensAt} a ${store?.closesAt}. Mientras tanto, visitanos en ${LOCATION.address} o síguenos en redes para novedades y promos.`
                                 : `Por ahora la tienda online está cerrada. Visítanos en ${LOCATION.address} y mantente atento a nuestras redes sociales.`}
                         </p>
                     </div>
-                    {closedByHours && (
+                    {closedByHours && !store?.closedToday && store?.opensAt && (
                         <div className="bg-slate-50 rounded-2xl px-4 py-3 flex items-center gap-3 border border-slate-100">
                             <Clock size={18} className="text-[#f2642e] shrink-0" />
                             <div>

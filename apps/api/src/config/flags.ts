@@ -44,7 +44,28 @@ export function isWebOrdersEnabled(): boolean {
   return isWebOrdersEnabledFromEnv();
 }
 
-export type DayHours = { days: number[]; opensAt: string; closesAt: string; label: string };
+export type DayHours = { days: number[]; opensAt: string; closesAt: string; label: string; closed?: boolean };
+
+export type DayScheduleSlot = {
+  day: number;
+  label: string;
+  short: string;
+  enabled: boolean;
+  opensAt: string;
+  closesAt: string;
+};
+
+export const WEEK_DAYS: { day: number; label: string; short: string }[] = [
+  { day: 1, label: 'Lunes', short: 'Lun' },
+  { day: 2, label: 'Martes', short: 'Mar' },
+  { day: 3, label: 'Miércoles', short: 'Mié' },
+  { day: 4, label: 'Jueves', short: 'Jue' },
+  { day: 5, label: 'Viernes', short: 'Vie' },
+  { day: 6, label: 'Sábado', short: 'Sáb' },
+  { day: 0, label: 'Domingo', short: 'Dom' },
+];
+
+const DAY_SHORT_BY_NUM = new Map(WEEK_DAYS.map((d) => [d.day, d.short]));
 
 /**
  * Horario de pedidos web (America/Santiago).
@@ -52,7 +73,9 @@ export type DayHours = { days: number[]; opensAt: string; closesAt: string; labe
  *
  * Override:
  *   WEB_HOURS_SCHEDULE / WEB_HOURS (env)
- *   StoreSettings.webHours desde el panel ("11:00-22:00")
+ *   StoreSettings.webHours desde el panel:
+ *     - "11:00-22:00" (mismo horario todos los días)
+ *     - "1:14:30-21:00;2:14:30-21:00;...;0:closed" (por día)
  */
 const DEFAULT_SCHEDULE: DayHours[] = [
   { days: [1, 2, 3], opensAt: '14:30', closesAt: '21:00', label: 'Lun–Mié' },
@@ -64,33 +87,76 @@ function toMin(hhmm: string) {
   return h * 60 + (m || 0);
 }
 
-export function parseSchedule(webHoursOverride?: string | null): DayHours[] {
-  const fromPanel = String(webHoursOverride || '').trim();
-  if (/^\d{1,2}:\d{2}-\d{1,2}:\d{2}$/.test(fromPanel)) {
-    const [opensAt, closesAt] = fromPanel.split('-');
+export function normalizeHHMM(raw: string): string | null {
+  const m = String(raw || '').trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (h < 0 || h > 23 || min < 0 || min > 59) return null;
+  return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+}
+
+export function parseScheduleString(raw: string): DayHours[] | null {
+  const clean = String(raw || '').trim();
+  if (!clean) return null;
+
+  if (/^\d{1,2}:\d{2}-\d{1,2}:\d{2}$/.test(clean)) {
+    const [oRaw, cRaw] = clean.split('-');
+    const opensAt = normalizeHHMM(oRaw);
+    const closesAt = normalizeHHMM(cRaw);
+    if (!opensAt || !closesAt) return null;
     return [{ days: [0, 1, 2, 3, 4, 5, 6], opensAt, closesAt, label: 'Todos los días' }];
   }
 
-  const raw = String(process.env.WEB_HOURS_SCHEDULE || '').trim();
-  if (raw) {
-    const parsed: DayHours[] = [];
-    for (const part of raw.split(';').map((s) => s.trim()).filter(Boolean)) {
-      const m = part.match(/^([\d,]+):(\d{1,2}:\d{2})-(\d{1,2}:\d{2})$/);
-      if (!m) continue;
-      const days = m[1].split(',').map((d) => Number(d.trim())).filter((d) => d >= 0 && d <= 6);
-      if (!days.length) continue;
-      parsed.push({ days, opensAt: m[2], closesAt: m[3], label: days.join(',') });
+  const parsed: DayHours[] = [];
+  for (const part of clean.split(';').map((s) => s.trim()).filter(Boolean)) {
+    const m = part.match(/^([\d,]+):(closed|off|\d{1,2}:\d{2}-\d{1,2}:\d{2})$/i);
+    if (!m) return null;
+    const days = [...new Set(m[1].split(',').map((d) => Number(d.trim())).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))];
+    if (!days.length) return null;
+    const label = days.map((d) => DAY_SHORT_BY_NUM.get(d) ?? String(d)).join(', ');
+    if (/^(closed|off)$/i.test(m[2])) {
+      parsed.push({ days, opensAt: '', closesAt: '', label, closed: true });
+      continue;
     }
-    if (parsed.length) return parsed;
+    const [oRaw, cRaw] = m[2].split('-');
+    const opensAt = normalizeHHMM(oRaw);
+    const closesAt = normalizeHHMM(cRaw);
+    if (!opensAt || !closesAt) return null;
+    parsed.push({ days, opensAt, closesAt, label });
   }
+  return parsed.length ? parsed : null;
+}
 
-  const simple = String(process.env.WEB_HOURS || '').trim();
-  if (/^\d{1,2}:\d{2}-\d{1,2}:\d{2}$/.test(simple)) {
-    const [opensAt, closesAt] = simple.split('-');
-    return [{ days: [0, 1, 2, 3, 4, 5, 6], opensAt, closesAt, label: 'Todos los días' }];
-  }
+export function parseSchedule(webHoursOverride?: string | null): DayHours[] {
+  const fromPanel = parseScheduleString(String(webHoursOverride || ''));
+  if (fromPanel) return fromPanel;
+
+  const fromEnvSchedule = parseScheduleString(String(process.env.WEB_HOURS_SCHEDULE || ''));
+  if (fromEnvSchedule) return fromEnvSchedule;
+
+  const fromEnvSimple = parseScheduleString(String(process.env.WEB_HOURS || ''));
+  if (fromEnvSimple) return fromEnvSimple;
 
   return DEFAULT_SCHEDULE;
+}
+
+export function scheduleDaysList(webHoursOverride?: string | null): DayScheduleSlot[] {
+  const schedule = parseSchedule(webHoursOverride);
+  return WEEK_DAYS.map(({ day, label, short }) => {
+    const entry = schedule.find((s) => s.days.includes(day));
+    if (!entry || entry.closed) {
+      return { day, label, short, enabled: false, opensAt: '11:30', closesAt: '22:00' };
+    }
+    return {
+      day,
+      label,
+      short,
+      enabled: true,
+      opensAt: entry.opensAt,
+      closesAt: entry.closesAt,
+    };
+  });
 }
 
 function chileClock(now: Date) {
@@ -112,17 +178,33 @@ function chileClock(now: Date) {
 
 export function storeStatus(now = new Date(), webHoursOverride?: string | null) {
   const schedule = parseSchedule(webHoursOverride);
+  const days = scheduleDaysList(webHoursOverride);
   const { day, current } = chileClock(now);
-  const today = schedule.find((s) => s.days.includes(day)) || schedule[0];
-  const { opensAt, closesAt } = today;
-  const start = toMin(opensAt);
-  const end = toMin(closesAt);
-  const open = start <= end ? current >= start && current < end : current >= start || current < end;
+  const today = schedule.find((s) => s.days.includes(day));
+  const closedToday = !today || today.closed === true || !today.opensAt || !today.closesAt;
+
+  let open = false;
+  const opensAt = closedToday ? '' : today.opensAt;
+  const closesAt = closedToday ? '' : today.closesAt;
+
+  if (!closedToday) {
+    const start = toMin(opensAt);
+    const end = toMin(closesAt);
+    open = start <= end ? current >= start && current < end : current >= start || current < end;
+  }
 
   return {
     open,
+    closedToday,
     opensAt,
     closesAt,
-    schedule: schedule.map(({ label, opensAt: o, closesAt: c }) => ({ label, opensAt: o, closesAt: c })),
+    todayLabel: DAY_SHORT_BY_NUM.get(day) || '',
+    schedule: schedule.map(({ label, opensAt: o, closesAt: c, closed }) => ({
+      label,
+      opensAt: o,
+      closesAt: c,
+      ...(closed ? { closed: true } : {}),
+    })),
+    days,
   };
 }

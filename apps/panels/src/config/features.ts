@@ -8,7 +8,6 @@ const INVENTORY_PREVIEW = process.env.NEXT_PUBLIC_INVENTORY_PREVIEW === 'true';
 export const PAUSED_MODULES = [
   ...(INVENTORY_PREVIEW ? [] : ['inventory']),
   'whatsapp',
-  'banners',
 ] as const;
 
 export const SHOW_POS_DELIVERY = false;

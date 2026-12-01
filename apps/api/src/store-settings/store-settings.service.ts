@@ -1,11 +1,18 @@
 import { BadRequestException, Injectable, OnModuleInit } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
-import { isWebOrdersEnabledFromEnv, storeStatus } from '../config/flags';
+import { WEEK_DAYS, isWebOrdersEnabledFromEnv, normalizeHHMM, parseScheduleString, storeStatus } from '../config/flags';
 
 const SETTINGS_ID = 'default';
 
 export const WEB_DELIVERY_PAUSED_MESSAGE =
   'No tenemos reparto hasta dentro de unas horas. Puedes retirar en el local. Muchas gracias.';
+
+export type ScheduleDayInput = {
+  day: number;
+  enabled: boolean;
+  opensAt?: string;
+  closesAt?: string;
+};
 
 export type StoreSettingsDto = {
   webOrdersEnabled: boolean;
@@ -83,20 +90,60 @@ export class StoreSettingsService implements OnModuleInit {
     };
   }
 
-  async update(input: { webOrdersEnabled?: boolean; webDeliveryEnabled?: boolean; webHours?: string | null }, updatedBy?: string) {
+  async update(
+    input: {
+      webOrdersEnabled?: boolean;
+      webDeliveryEnabled?: boolean;
+      webHours?: string | null;
+      scheduleDays?: ScheduleDayInput[];
+    },
+    updatedBy?: string,
+  ) {
     const data: Record<string, unknown> = {};
     if (typeof input.webOrdersEnabled === 'boolean') data.webOrdersEnabled = input.webOrdersEnabled;
     if (typeof input.webDeliveryEnabled === 'boolean') data.webDeliveryEnabled = input.webDeliveryEnabled;
-    if (input.webHours !== undefined) {
+
+    if (Array.isArray(input.scheduleDays)) {
+      const byDay = new Map<number, ScheduleDayInput>();
+      for (const entry of input.scheduleDays) {
+        const d = Number(entry?.day);
+        if (!Number.isInteger(d) || d < 0 || d > 6) {
+          throw new BadRequestException('Día inválido en el horario');
+        }
+        byDay.set(d, entry);
+      }
+
+      const parts: string[] = [];
+      let enabledCount = 0;
+      for (const { day, label } of WEEK_DAYS) {
+        const slot = byDay.get(day);
+        if (!slot || slot.enabled === false) {
+          parts.push(`${day}:closed`);
+          continue;
+        }
+        const opensAt = normalizeHHMM(slot.opensAt || '');
+        const closesAt = normalizeHHMM(slot.closesAt || '');
+        if (!opensAt || !closesAt) {
+          throw new BadRequestException(`Horario inválido para ${label}. Usa formato HH:MM`);
+        }
+        enabledCount += 1;
+        parts.push(`${day}:${opensAt}-${closesAt}`);
+      }
+      if (enabledCount === 0) {
+        throw new BadRequestException('Activa al menos un día, o usa "Cerrar pedidos web" para pausar toda la tienda.');
+      }
+      data.webHours = parts.join(';');
+    } else if (input.webHours !== undefined) {
       const raw = input.webHours === null || input.webHours === '' ? null : String(input.webHours).trim();
-      if (raw && !/^\d{1,2}:\d{2}-\d{1,2}:\d{2}$/.test(raw)) {
-        throw new BadRequestException('Horario inválido. Usa formato 11:00-22:00');
+      if (raw && !parseScheduleString(raw)) {
+        throw new BadRequestException('Horario inválido. Usa formato 11:00-22:00 o por día (1:11:30-22:00;...)');
       }
       data.webHours = raw;
     }
+
     if (updatedBy) data.updatedBy = updatedBy;
 
-    const row = await (this.prisma as any).storeSettings.update({
+    await (this.prisma as any).storeSettings.update({
       where: { id: SETTINGS_ID },
       data,
     });

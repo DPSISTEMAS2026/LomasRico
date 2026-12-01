@@ -1,4 +1,4 @@
-import { Controller, Post, Get, Body, Param, Req, BadRequestException, ForbiddenException } from '@nestjs/common';
+import { Controller, Post, Get, Body, Param, Req, BadRequestException, ForbiddenException, UnauthorizedException } from '@nestjs/common';
 import { SalesService } from './sales.service';
 import { CreateSaleDto } from './dto/create-sale.dto';
 import { ValidateSaleItemDto } from './dto/validate-item.dto';
@@ -35,6 +35,7 @@ export class SalesController {
     @Post()
     async create(@Body() createSaleDto: CreateSaleDto, @Req() req: any) {
         const user = req.user;
+        const requestedChannel = String((createSaleDto as any)?.channel || 'WEB').toUpperCase();
         if (user && CASH_ROLES.includes(user.role)) {
             (createSaleDto as any).operator = { id: user.userId, role: user.role };
             const shipping = (createSaleDto as any).shippingData;
@@ -58,12 +59,20 @@ export class SalesController {
             }
             return sale;
         }
+        if (requestedChannel !== 'WEB') {
+            if (!user) throw new UnauthorizedException('Tu sesión venció. Vuelve a ingresar con tu PIN.');
+            throw new ForbiddenException('Solo personal autorizado de caja puede registrar ventas.');
+        }
         if (!(await this.store.isWebOrdersEnabled())) {
             throw new ForbiddenException('Los pedidos web aún no están disponibles');
         }
         const hours = await this.store.getStatus();
         if (!hours.open) {
-            throw new ForbiddenException(`Estamos cerrados. Recibimos pedidos de ${hours.opensAt} a ${hours.closesAt}`);
+            throw new ForbiddenException(
+                hours.closedToday
+                    ? 'Hoy no estamos recibiendo pedidos web'
+                    : `Estamos cerrados. Recibimos pedidos de ${hours.opensAt} a ${hours.closesAt}`,
+            );
         }
         const body = createSaleDto as any;
         const contact = webContact(body.contact);
@@ -72,17 +81,20 @@ export class SalesController {
             throw new ForbiddenException(WEB_DELIVERY_PAUSED_MESSAGE);
         }
         const note = String(body.note || '').trim().slice(0, 200);
+        const promotionCode = String(body.promotionCode || '').trim().toUpperCase().slice(0, 40) || undefined;
         return this.salesService.create({
             channel: 'WEB',
             items: body.items,
             userId: user?.role === 'CUSTOMER' ? user.userId : undefined,
             fulfillmentType: address ? 'DELIVERY' : 'TAKEAWAY',
+            promotionCode,
             shippingData: address
                 ? { address, coordinates: body.shippingData?.coordinates, contact }
                 : { contact },
             note: [
                 `Cliente: ${contact.name} · ${contact.phone}`,
                 address ? `Despacho: ${address}` : 'Retiro en local',
+                promotionCode ? `Cupón: ${promotionCode}` : '',
                 note,
             ].filter(Boolean).join('\n'),
         } as any);

@@ -32,6 +32,27 @@ export interface ConsumptionResolution {
     hasAnyRule: boolean;
 }
 
+export function parseWeightGramsFromLabel(label?: string | null): number | null {
+    const text = String(label || '').trim();
+    if (!text || /[$x×]|piezas?|pzs?|ml|cc|lt|litro/i.test(text)) return null;
+    const kgMatch = text.match(/(\d+(?:[.,]\d+)?)\s*(?:kg|kilo|kilos)\b/i);
+    if (kgMatch) {
+        const val = Number(kgMatch[1].replace(',', '.'));
+        return Number.isFinite(val) && val > 0 ? Math.round(val * 1000) : null;
+    }
+    const gExplicit = text.match(/(\d+(?:[.,]\d+)?)\s*(?:g|gr|grs|gramos?)\b/i);
+    if (gExplicit) {
+        const val = Number(gExplicit[1].replace(',', '.'));
+        return Number.isFinite(val) && val > 0 ? Math.round(val) : null;
+    }
+    const bare = text.match(/\b(\d{2,4})\b/);
+    if (bare) {
+        const val = Number(bare[1]);
+        if (val >= 50 && val <= 5000) return val;
+    }
+    return null;
+}
+
 /**
  * Convierte una cantidad ingresada en UI (ej: 350 G, 200 ML, 2 UN)
  * a la unidad base del InventoryItem (KG, LT, UN), validando compatibilidad.
@@ -156,6 +177,11 @@ export class ConsumptionEngineService {
                     : 'PARTIAL';
             }
 
+            const hasProteinGroup = (p.productModifiers || []).some((pm: any) => {
+                const g = pm.modifierGroup;
+                return g && resolveModifierRole(g.name, g.displayName, g.role) === 'PROTEIN';
+            });
+
             return {
                 id: p.id,
                 name: p.name,
@@ -167,7 +193,7 @@ export class ConsumptionEngineService {
                 baseItemsCount: baseRule?.items?.length || 0,
                 baseWeightGrams: baseRule?.weightGrams || null,
                 baseCost: Math.round(baseCost),
-                usesCevicheRule: baseRule ? baseRule.kind === 'BASE_CEVICHE' : String(p.category || '').toUpperCase().includes('CEVICHE'),
+                usesCevicheRule: baseRule ? baseRule.kind === 'BASE_CEVICHE' : hasProteinGroup,
                 totalOptions: allOptions.length,
                 configuredOptions,
                 status,
@@ -305,11 +331,16 @@ export class ConsumptionEngineService {
                     const rawCost = rule?.cost || 0;
                     // Regla COTIZACION-002 §5.2: el costo se muestra solo si > 0 y <= precio de esa opción
                     const displayCost = rawCost > 0 && (effectivePrice <= 0 || rawCost <= effectivePrice) ? rawCost : null;
+                    const inferredWeightGrams =
+                        role === 'SIZE' || role === 'PORTION'
+                            ? (rule?.weightGrams ? Number(rule.weightGrams) : parseWeightGramsFromLabel(opt.name))
+                            : null;
                     return {
                         id: opt.id,
                         name: opt.name,
                         priceAdjustment: optPrice,
                         effectivePrice,
+                        inferredWeightGrams,
                         inventoryItemId: opt.inventoryItemId || null,
                         inventoryItemName: opt.inventoryItem?.name || null,
                         rule,
@@ -318,6 +349,8 @@ export class ConsumptionEngineService {
                 }),
             };
         });
+
+        const hasProteinGroup = modifierGroups.some((g: any) => g.role === 'PROTEIN');
 
         return {
             product: {
@@ -328,7 +361,7 @@ export class ConsumptionEngineService {
                 imageUrl: product.imageUrl || null,
                 isCevicheCategory: String(product.category || '').toUpperCase().includes('CEVICHE'),
             },
-            usesCevicheRule: baseRule ? baseRule.kind === 'BASE_CEVICHE' : String(product.category || '').toUpperCase().includes('CEVICHE'),
+            usesCevicheRule: baseRule ? baseRule.kind === 'BASE_CEVICHE' : hasProteinGroup,
             baseRule: formattedBase,
             modifierGroups,
         };
@@ -434,17 +467,23 @@ export class ConsumptionEngineService {
         productId: string,
         dto: { kind?: string; weightGrams?: number | null; proteinGrams?: number | null; notes?: string; items?: RuleItemInput[] },
     ) {
-        const product = await (this.prisma as any).sellingProduct.findUnique({ where: { id: productId } });
+        const product = await (this.prisma as any).sellingProduct.findUnique({
+            where: { id: productId },
+            include: { productModifiers: { include: { modifierGroup: true } } },
+        });
         if (!product) throw new NotFoundException('Producto no encontrado');
 
-        const isCevicheCat = String(product.category || '').toUpperCase().includes('CEVICHE');
+        const hasProteinGroup = (product.productModifiers || []).some((pm: any) => {
+            const g = pm.modifierGroup;
+            return g && resolveModifierRole(g.name, g.displayName, g.role) === 'PROTEIN';
+        });
         const resolvedKind = dto.kind === 'BASE_CEVICHE' || dto.kind === 'BASE'
             ? dto.kind
-            : (isCevicheCat ? 'BASE_CEVICHE' : 'BASE');
+            : (hasProteinGroup ? 'BASE_CEVICHE' : 'BASE');
 
         const preparedItems = await this.normalizeRuleItems(dto.items || []);
 
-        return (this.prisma as any).$transaction(async (tx: any) => {
+        await (this.prisma as any).$transaction(async (tx: any) => {
             const existing = await tx.consumptionRule.findFirst({
                 where: { sellingProductId: productId, modifierOptionId: null, channel: 'ALL' },
             });
@@ -474,9 +513,9 @@ export class ConsumptionEngineService {
                     data: preparedItems.map((i) => ({ ...i, ruleId })),
                 });
             }
-
-            return this.getSheet(productId);
         });
+
+        return this.getSheet(productId);
     }
 
     /**
@@ -803,7 +842,14 @@ export class ConsumptionEngineService {
             selectedOptionIds.length
                 ? (this.prisma as any).modifierOption.findMany({
                       where: { id: { in: selectedOptionIds } },
-                      include: { modifierGroup: true, inventoryItem: true },
+                      include: {
+                          modifierGroup: true,
+                          inventoryItem: {
+                              include: {
+                                  productionRecipe: { include: { items: { include: { ingredient: true } } } },
+                              },
+                          },
+                      },
                   })
                 : Promise.resolve([]),
         ]);
@@ -813,8 +859,11 @@ export class ConsumptionEngineService {
         }
 
         const baseRule = rules.find((r: any) => !r.modifierOptionId && (r.channel === channel || r.channel === 'ALL'));
-        const isCevicheCat = String(productMeta?.category || '').toUpperCase().includes('CEVICHE');
-        const usesCevicheProteinRule = baseRule ? baseRule.kind === 'BASE_CEVICHE' : isCevicheCat;
+        const hasSelectedProtein = selectedOptions.some((o: any) => {
+            const gRole = resolveModifierRole(o.modifierGroup?.name, o.modifierGroup?.displayName, o.modifierGroup?.role);
+            return gRole === 'PROTEIN';
+        });
+        const usesCevicheProteinRule = baseRule ? baseRule.kind === 'BASE_CEVICHE' : hasSelectedProtein;
         const pickOptionRule = (optId: string) =>
             rules.find((r: any) => r.sellingProductId === params.sellingProductId && r.modifierOptionId === optId && r.channel === channel)
             || rules.find((r: any) => r.sellingProductId === params.sellingProductId && r.modifierOptionId === optId && r.channel === 'ALL')
@@ -838,6 +887,11 @@ export class ConsumptionEngineService {
             if (rule?.kind === 'SIZE_WEIGHT' && rule.weightGrams) {
                 targetWeightGrams = Math.max(targetWeightGrams || 0, Number(rule.weightGrams));
                 if (rule.proteinGrams) targetProteinGrams = Number(rule.proteinGrams);
+            } else if (gRole === 'SIZE' || gRole === 'PORTION') {
+                const inferred = parseWeightGramsFromLabel(opt.name);
+                if (inferred) {
+                    targetWeightGrams = Math.max(targetWeightGrams || 0, inferred);
+                }
             }
         }
 
@@ -882,8 +936,9 @@ export class ConsumptionEngineService {
         });
 
         const effectiveProteinWeight = targetWeightGrams || (Number(baseRule?.weightGrams) || null);
-        if (usesCevicheProteinRule && proteinOptions.length > 0 && (effectiveProteinWeight || targetProteinGrams)) {
-            const totalProteinG = targetProteinGrams ?? this.lookupProteinGrams(effectiveProteinWeight || 1000);
+        const effectiveProteinGrams = targetProteinGrams ?? (baseRule?.proteinGrams ? Number(baseRule.proteinGrams) : null);
+        if (usesCevicheProteinRule && proteinOptions.length > 0 && (effectiveProteinWeight || effectiveProteinGrams)) {
+            const totalProteinG = effectiveProteinGrams ?? this.lookupProteinGrams(effectiveProteinWeight || 1000);
             const withInv = proteinOptions.filter((p: any) => !!p.inventoryItem);
             const withoutInv = proteinOptions.filter((p: any) => !p.inventoryItem);
             for (const missing of withoutInv) {
@@ -893,8 +948,12 @@ export class ConsumptionEngineService {
             if (withInv.length > 0) {
                 const weights = this.distributeProteins(withInv, effectiveProteinWeight || 1000, totalProteinG);
                 for (const [inv, grams] of weights) {
-                    const qtyInUnit = convertToInventoryUnit(grams, 'G', inv.unit);
-                    addAcc(inv, qtyInUnit * multiplier * lineQty, 'SIZE_PROTEIN');
+                    try {
+                        const qtyInUnit = convertToInventoryUnit(grams, 'G', inv.unit);
+                        addAcc(inv, qtyInUnit * multiplier * lineQty, 'SIZE_PROTEIN');
+                    } catch {
+                        warnings.push(`Proteína "${inv.name}" en unidad ${inv.unit} incompatible con gramos`);
+                    }
                 }
             }
         }
