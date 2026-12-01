@@ -1,4 +1,4 @@
-import { Injectable, Logger, NotFoundException, ConflictException, BadRequestException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, ConflictException, BadRequestException, OnModuleInit } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
 
 const DAYS_OF_WEEK = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'] as const;
@@ -73,13 +73,79 @@ export interface EvaluatedPromotion {
 }
 
 const BANNER_CACHE_TTL_MS = 60_000;
+const DEFAULT_BANNERS_SEED_ACTION = 'DEFAULT_BANNERS_SEEDED';
+
+const DEFAULT_WEB_BANNERS = [
+    {
+        code: 'BANNER_DEFAULT_ACEVICHADO',
+        title: 'Acevichado Lo Más Rico',
+        description: '¡Un roll lleno de sabor!',
+        bannerDesktopUrl: 'https://lomasrico.cl/assets/banners/acevichado-desktop.jpg?v=5',
+        bannerMobileUrl: 'https://lomasrico.cl/assets/banners/acevichado-mobile.jpg?v=5',
+    },
+    {
+        code: 'BANNER_DEFAULT_CEVICHE',
+        title: 'Ceviche Tradicional',
+        description: '¡Frescura que se disfruta!',
+        bannerDesktopUrl: 'https://lomasrico.cl/assets/banners/ceviche-desktop.jpg?v=5',
+        bannerMobileUrl: 'https://lomasrico.cl/assets/banners/ceviche-mobile.jpg?v=5',
+    },
+    {
+        code: 'BANNER_DEFAULT_GOHAN',
+        title: '¡Elige tu Gohan!',
+        description: 'Tu próximo antojo está aquí',
+        bannerDesktopUrl: 'https://lomasrico.cl/assets/banners/gohan-desktop.jpg?v=5',
+        bannerMobileUrl: 'https://lomasrico.cl/assets/banners/gohan-mobile.jpg?v=5',
+    },
+];
 
 @Injectable()
-export class PromotionsService {
+export class PromotionsService implements OnModuleInit {
     private readonly logger = new Logger(PromotionsService.name);
     private bannerCache: { at: number; rows: any[] } | null = null;
 
     constructor(private readonly prisma: PrismaService) {}
+
+    async onModuleInit() {
+        await this.ensureDefaultBanners().catch((err) =>
+            this.logger.warn(`[Promotions] No se pudieron inicializar banners por defecto: ${err?.message}`),
+        );
+    }
+
+    private async ensureDefaultBanners() {
+        const seeded = await this.prisma.auditLog.findFirst({
+            where: { action: DEFAULT_BANNERS_SEED_ACTION },
+            select: { id: true },
+        });
+        if (seeded) return;
+
+        for (const b of DEFAULT_WEB_BANNERS) {
+            const exists = await this.prisma.promotion.findUnique({ where: { code: b.code }, select: { id: true } });
+            if (!exists) {
+                await this.prisma.promotion.create({
+                    data: {
+                        code: b.code,
+                        title: b.title,
+                        description: b.description,
+                        discountType: 'PERCENT',
+                        discountValue: 0,
+                        isActive: true,
+                        bannerImageUrl: b.bannerDesktopUrl,
+                        bannerDesktopUrl: b.bannerDesktopUrl,
+                        bannerMobileUrl: b.bannerMobileUrl,
+                    },
+                });
+            }
+        }
+        await this.prisma.auditLog.create({
+            data: {
+                action: DEFAULT_BANNERS_SEED_ACTION,
+                reason: 'Carga inicial de los 3 banners web por defecto en Marketing',
+            },
+        });
+        this.invalidateBannerCache();
+        this.logger.log('[Promotions] 3 banners web por defecto cargados en Marketing');
+    }
 
     private invalidateBannerCache() {
         this.bannerCache = null;

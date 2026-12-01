@@ -128,7 +128,10 @@ export default function AlertsTab() {
                 <button
                     type="button"
                     disabled={saving}
-                    onClick={() => void saveSettings({ strictStockEnabled: !form.strictStockEnabled })}
+                    onClick={() => {
+                        if (!form.strictStockEnabled && !confirm('¿Activar stock estricto? Esto ocultará platos agotados en web/POS.')) return;
+                        void saveSettings({ strictStockEnabled: !form.strictStockEnabled });
+                    }}
                     className={`px-4 py-2 rounded-xl text-xs font-black uppercase transition-all ${
                         form.strictStockEnabled
                             ? 'bg-orange-500 text-white shadow-sm'
