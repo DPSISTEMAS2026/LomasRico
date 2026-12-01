@@ -29,7 +29,9 @@ export async function isStrictInventoryEnabled(prisma?: any): Promise<boolean> {
     strictCache = { value: enabled, ts: Date.now() };
     return enabled;
   } catch {
-    return strictCache?.value ?? false;
+    const fallback = strictCache?.value ?? false;
+    strictCache = { value: fallback, ts: Date.now() };
+    return fallback;
   }
 }
 

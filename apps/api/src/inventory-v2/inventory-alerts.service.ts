@@ -44,25 +44,43 @@ export class InventoryAlertsService implements OnModuleInit, OnModuleDestroy {
     }
 
     async getSettings() {
-        let settings = await (this.prisma as any).inventoryAlertSettings.findUnique({
-            where: { id: 'default' },
-        });
-        if (!settings) {
-            settings = await (this.prisma as any).inventoryAlertSettings.create({
-                data: {
-                    id: 'default',
-                    recipientEmail: 'd.diazaraya19@gmail.com',
-                    lowStockEnabled: true,
-                    dailySummaryEnabled: true,
-                    dailySummaryHour: 21,
-                    dailySummaryMinute: 30,
-                    includeZeroStock: true,
-                    onlyTrackedItems: true,
-                    strictStockEnabled: false,
-                },
+        const defaults = {
+            id: 'default',
+            recipientEmail: 'd.diazaraya19@gmail.com',
+            ccEmails: null,
+            lowStockEnabled: true,
+            dailySummaryEnabled: true,
+            dailySummaryHour: 21,
+            dailySummaryMinute: 30,
+            includeZeroStock: true,
+            onlyTrackedItems: true,
+            strictStockEnabled: false,
+            lastDailySentAt: null,
+        };
+        try {
+            let settings = await (this.prisma as any).inventoryAlertSettings.findUnique({
+                where: { id: 'default' },
             });
+            if (!settings) {
+                settings = await (this.prisma as any).inventoryAlertSettings.create({
+                    data: {
+                        id: 'default',
+                        recipientEmail: defaults.recipientEmail,
+                        lowStockEnabled: true,
+                        dailySummaryEnabled: true,
+                        dailySummaryHour: 21,
+                        dailySummaryMinute: 30,
+                        includeZeroStock: true,
+                        onlyTrackedItems: true,
+                        strictStockEnabled: false,
+                    },
+                });
+            }
+            return settings;
+        } catch (err: any) {
+            this.logger.warn(`InventoryAlertSettings fallback (columna/tabla pendiente en DB): ${err?.message || err}`);
+            return defaults;
         }
-        return settings;
     }
 
     async updateSettings(dto: Partial<{

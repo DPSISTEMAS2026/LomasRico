@@ -450,7 +450,7 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
             }
 
             let deductedIds: string[] = [];
-            if (requirements.size > 0 && (await isStrictInventoryEnabled(tx))) {
+            if (requirements.size > 0 && (await isStrictInventoryEnabled(this.prisma))) {
                 const itemIds = [...requirements.keys()].sort();
                 // Lock rows en orden determinístico para prevenir race conditions / deadlocks con POS
                 const lockedItems: any[] = await tx.$queryRawUnsafe(

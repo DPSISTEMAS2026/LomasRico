@@ -441,6 +441,10 @@ export class SalesService {
             }
             : shippingData;
 
+        // Leer flag fuera de $transaction: nunca ejecutar consultas que puedan fallar sobre `tx`
+        // (en Postgres una excepción dentro de tx aborta toda la transacción con 25P02 aunque se atrape en JS).
+        const strictInventory = await isStrictInventoryEnabled(this.prisma);
+
         // Transaction (timeout extendido para pedidos con modificadores dinámicos)
         return this.prisma.$transaction(async (tx: any) => {
             let finalShiftId = shiftId;
@@ -592,7 +596,6 @@ export class SalesService {
                 // Canales externos ya fueron aceptados por la plataforma → solo alertar, no bloquear
                 const isExternalChannel = channel === 'UBER_EATS' || channel === 'PEDIDOS_YA';
 
-                const strictInventory = await isStrictInventoryEnabled(tx);
                 if (strictInventory && itemIds.length > 0) {
                     // Lock rows en orden determinístico para evitar deadlocks entre POS y WEB
                     const lockedItems: any[] = await tx.$queryRawUnsafe(
@@ -730,7 +733,7 @@ export class SalesService {
             return { sale, isPending };
         }, { maxWait: 10000, timeout: 30000 })
         .then(async ({ sale, isPending }) => {
-            if (!isPending && (await isStrictInventoryEnabled(this.prisma)) && totalRequirements.size > 0) {
+            if (!isPending && strictInventory && totalRequirements.size > 0) {
                 void this.inventoryAlerts.notifyLowStockIfNeeded([...totalRequirements.keys()]);
             }
             return sale;
