@@ -49,7 +49,7 @@ export class ProductsService implements OnModuleInit {
 
                 const seedImageUrl = (p as any).imageUrl
                     ? ((p as any).imageUrl.startsWith('http') || (p as any).imageUrl.startsWith('/') ? (p as any).imageUrl : `/assets/${(p as any).imageUrl}`)
-                    : `/assets/${p.name}.png`;
+                    : null;
 
                 if (existing) {
                     await this.prisma.sellingProduct.update({
@@ -161,15 +161,6 @@ export class ProductsService implements OnModuleInit {
             delete enriched.productModifiers;
         }
 
-        if (!enriched.imageUrl) {
-            let filename = enriched.name;
-            let ext = '.png'; // Default to png for catalog images in this version
-
-            if (enriched.name === 'Ceviche Peruano 500g') ext = '.jpeg';
-            if (enriched.category === 'EMPANADAS') ext = '.jpg';
-
-            enriched.imageUrl = `/assets/${filename}${ext}`;
-        }
         return enriched;
     };
 

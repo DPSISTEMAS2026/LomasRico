@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { useRef } from 'react';
 import { useReactToPrint } from 'react-to-print';
+import { resolveProductImage, FALLBACK_PRODUCT_IMAGE } from '../../../lib/productImage';
 import { PROTEINS, VEGGIES, filterModifiersForChannel, packChoiceFromModifiers, productDisplayPrice, saleLineTitle } from '@lomasrico/shared-types';
 import type { CashierShift, AppUser, ShiftTransaction } from '@lomasrico/shared-types';
 import { createSale, getShippingQuote, fetchCatalog, API_URL } from '../../../services/api';
@@ -516,17 +517,24 @@ export default function POSPage() {
                                         }`}
                                 >
                                     <div className="aspect-square rounded-2xl overflow-hidden bg-slate-50 relative shrink-0">
-                                        <img
-                                            src={product.imageUrl || '/assets/Logo Restaurante.png'}
-                                            alt={product.name}
-                                            className={`w-full h-full object-cover transition-transform duration-700 ${product.description?.trim() && product.available !== false ? 'group-hover:scale-105' : 'group-hover:scale-110'}`}
-                                            onError={e => {
-                                                const img = e.currentTarget;
-                                                if (img.src.includes('Logo')) return;
-                                                img.src = '/assets/Logo Restaurante.png';
-                                                img.className = 'w-full h-full object-contain p-6 opacity-30';
-                                            }}
-                                        />
+                                        {(() => {
+                                            const imgInfo = resolveProductImage(product.imageUrl);
+                                            return (
+                                                <img
+                                                    src={imgInfo.src}
+                                                    alt={product.name}
+                                                    className={imgInfo.isFallback
+                                                        ? 'w-full h-full object-contain p-6 opacity-30'
+                                                        : `w-full h-full object-cover transition-transform duration-700 ${product.description?.trim() && product.available !== false ? 'group-hover:scale-105' : 'group-hover:scale-110'}`}
+                                                    onError={e => {
+                                                        const img = e.currentTarget;
+                                                        if (img.src.includes('Logo')) return;
+                                                        img.src = FALLBACK_PRODUCT_IMAGE;
+                                                        img.className = 'w-full h-full object-contain p-6 opacity-30';
+                                                    }}
+                                                />
+                                            );
+                                        })()}
                                         {/* Descripción sobre la foto (catálogo local, sin fetch) */}
                                         {!!product.description?.trim() && product.available !== false && (
                                             <div

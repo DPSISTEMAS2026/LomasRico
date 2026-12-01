@@ -4,6 +4,7 @@ import { useRef } from 'react';
 import { Product } from '../../types';
 import { productDisplayPrice } from '@lomasrico/shared-types';
 import { Plus } from 'lucide-react';
+import { resolveProductImage } from '../../lib/productImage';
 
 interface ProductCardProps {
     product: Product;
@@ -11,8 +12,7 @@ interface ProductCardProps {
 }
 
 export const ProductCard = ({ product, onAdd }: ProductCardProps) => {
-    // We use the imageUrl from the catalog which now points to the real filename
-    const displayImage = product.imageUrl || `/assets/Logo Restaurante.png`;
+    const { src: displayImage } = resolveProductImage(product.imageUrl);
 
     // Check if product has a dynamic video from DB, or legacy local video
     const legacyVideoNames = ['Ceviche LoMASRico 350g', 'Ceviche LoMASRico 500g', 'Ceviche LoMASRico 750g'];

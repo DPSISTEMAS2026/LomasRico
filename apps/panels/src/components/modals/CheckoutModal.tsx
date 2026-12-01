@@ -267,7 +267,7 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
                                 <div key={item.tempId} className="flex gap-4 p-4 rounded-2xl bg-slate-50 border border-slate-100 items-start group hover:border-slate-200 transition-colors">
                                     <div className="w-16 h-16 rounded-xl bg-white flex items-center justify-center shadow-sm overflow-hidden shrink-0 relative">
                                         <img
-                                            src={item.imageUrl || `/assets/${item.name}.jpg`}
+                                            src={item.imageUrl || '/assets/Logo Restaurante.png'}
                                             onError={(e) => {
                                                 const target = e.currentTarget;
                                                 if (!target.src.includes('Logo')) {

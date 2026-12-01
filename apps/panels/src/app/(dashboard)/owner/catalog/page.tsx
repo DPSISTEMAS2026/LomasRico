@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useMemo } from 'react';
+import { resolveProductImage } from '../../../../lib/productImage';
 import {
     Camera,
     Save,
@@ -691,11 +692,14 @@ export default function CatalogManagementPage() {
                         {displayedProducts.length > 0 ? displayedProducts.map((p) => (
                             <div key={p.id} className="flex items-center gap-3 px-3 md:px-4 py-3 border-b border-slate-50 last:border-0">
                                 <div className="w-12 h-12 rounded-xl bg-slate-100 overflow-hidden shrink-0">
-                                    {p.imageUrl ? (
-                                        <img src={p.imageUrl} alt="" className="w-full h-full object-cover" />
-                                    ) : (
-                                        <ImageIcon className="m-auto mt-3.5 text-slate-300 w-5 h-5" />
-                                    )}
+                                    {(() => {
+                                        const imgInfo = resolveProductImage(p.imageUrl);
+                                        return !imgInfo.isFallback ? (
+                                            <img src={imgInfo.src} alt="" className="w-full h-full object-cover" />
+                                        ) : (
+                                            <ImageIcon className="m-auto mt-3.5 text-slate-300 w-5 h-5" />
+                                        );
+                                    })()}
                                 </div>
                                 <div className="min-w-0 flex-1">
                                     <p className="font-black text-slate-900 text-sm truncate">{p.name}</p>
