@@ -157,6 +157,7 @@ export default function SheetsTab({ inventory, onInventoryRefresh, initialProduc
     const [baseMode, setBaseMode] = useState<'UNIT' | 'WEIGHT'>('UNIT');
     const [usesCevicheRule, setUsesCevicheRule] = useState(false);
     const [baseWeightGrams, setBaseWeightGrams] = useState('');
+    const [baseProteinGrams, setBaseProteinGrams] = useState('');
     const [baseItems, setBaseItems] = useState<EditableItem[]>([]);
     const [baseSearch, setBaseSearch] = useState('');
     const [baseSearchOpen, setBaseSearchOpen] = useState(false);
@@ -193,6 +194,7 @@ export default function SheetsTab({ inventory, onInventoryRefresh, initialProduc
         const nextCeviche = hasProteinGrp && Boolean(data.usesCevicheRule);
         setUsesCevicheRule(nextCeviche);
         setBaseWeightGrams(data.baseRule?.weightGrams ? String(data.baseRule.weightGrams) : '');
+        setBaseProteinGrams(data.baseRule?.proteinGrams ? String(data.baseRule.proteinGrams) : '');
         setBaseItems(toEditableItems(data.baseRule?.items || []));
 
         const inputs: Record<string, string> = {};
@@ -222,11 +224,12 @@ export default function SheetsTab({ inventory, onInventoryRefresh, initialProduc
         setUnitMultipliers(mults);
 
         const hasSavedWeight = Boolean(data.baseRule?.weightGrams && Number(data.baseRule.weightGrams) > 0);
-        const isWeightMode =
-            data.baseRule?.kind === 'BASE_CEVICHE'
-            || nextCeviche
-            || hasSavedWeight
-            || (!data.baseRule && hasWeightFormat);
+        const hasSavedProteinOnly = Boolean(data.baseRule && !hasSavedWeight && Number(data.baseRule.proteinGrams) > 0);
+        const isWeightMode = !hasSavedProteinOnly && (
+            hasSavedWeight
+            || hasWeightFormat
+            || Boolean(data.product?.isCevicheCategory)
+        );
         setBaseMode(isWeightMode ? 'WEIGHT' : 'UNIT');
 
         const drafts: Record<string, OptionConsumptionDraft> = {};
@@ -263,11 +266,13 @@ export default function SheetsTab({ inventory, onInventoryRefresh, initialProduc
         setSaving(true);
         try {
             const isWeight = baseMode === 'WEIGHT';
+            const unitProtG = !isWeight && baseProteinGrams ? Number(baseProteinGrams) : null;
             const res = await authFetch(`${API_URL}/inventory-v2/sheets/${activeSheet.product.id}/base`, {
                 method: 'PUT',
                 body: JSON.stringify({
-                    kind: isWeight && usesCevicheRule ? 'BASE_CEVICHE' : 'BASE',
+                    kind: (isWeight && usesCevicheRule) || (unitProtG && unitProtG > 0) ? 'BASE_CEVICHE' : 'BASE',
                     weightGrams: isWeight ? (Number(baseWeightGrams) || 1000) : null,
+                    proteinGrams: unitProtG && unitProtG > 0 ? unitProtG : null,
                     items: baseItems.map((i) => ({
                         inventoryItemId: i.inventoryItemId,
                         quantity: Number(i.quantity) || 0,
@@ -543,9 +548,24 @@ export default function SheetsTab({ inventory, onInventoryRefresh, initialProduc
                         </div>
                         <div className="flex flex-wrap items-center gap-3">
                             {baseMode === 'UNIT' ? (
-                                <span className="px-3 py-1.5 rounded-xl bg-slate-100 text-slate-700 text-xs font-black uppercase">
-                                    Para 1 unidad
-                                </span>
+                                <>
+                                    <span className="px-3 py-1.5 rounded-xl bg-slate-100 text-slate-700 text-xs font-black uppercase">
+                                        Para 1 unidad
+                                    </span>
+                                    {proteinGroups.length > 0 && (
+                                        <label className="flex items-center gap-2 text-xs font-black text-orange-700">
+                                            Proteína (g):
+                                            <input
+                                                type="number"
+                                                min="0"
+                                                value={baseProteinGrams}
+                                                onChange={(e) => setBaseProteinGrams(e.target.value)}
+                                                placeholder="Ej: 45"
+                                                className="w-20 p-2 bg-orange-50/70 border border-orange-200 rounded-xl font-black text-sm text-center text-slate-900"
+                                            />
+                                        </label>
+                                    )}
+                                </>
                             ) : (
                                 <label className="flex items-center gap-2 text-xs font-black text-slate-700">
                                     Peso base (g):

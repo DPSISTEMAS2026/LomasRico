@@ -974,6 +974,8 @@ export class ConsumptionEngineService {
             if (rule?.kind === 'SIZE_WEIGHT' && rule.weightGrams) {
                 targetWeightGrams = Math.max(targetWeightGrams || 0, Number(rule.weightGrams));
                 if (rule.proteinGrams) targetProteinGrams = Number(rule.proteinGrams);
+            } else if (rule?.proteinGrams && Number(rule.proteinGrams) > 0) {
+                targetProteinGrams = Math.max(targetProteinGrams || 0, Number(rule.proteinGrams));
             } else if (gRole === 'SIZE' || gRole === 'PORTION') {
                 const inferred = parseWeightGramsFromLabel(opt.name);
                 if (inferred) {

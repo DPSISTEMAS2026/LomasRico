@@ -72,7 +72,7 @@ export class InventoryV2Controller {
     @Put('modifier-option/:optionId/rule')
     upsertGlobalOptionRule(
         @Param('optionId') optionId: string,
-        @Body() body: { kind?: string; weightGrams?: number | null; multiplier?: number; items?: RuleItemInput[] },
+        @Body() body: { kind?: string; weightGrams?: number | null; proteinGrams?: number | null; multiplier?: number; items?: RuleItemInput[] },
     ) {
         return this.engine.upsertGlobalOptionRule(optionId, body);
     }
