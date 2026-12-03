@@ -204,7 +204,7 @@ export default function SheetsTab({ inventory, onInventoryRefresh, initialProduc
                 if (o.rule?.kind === 'SIZE_WEIGHT' && o.rule?.weightGrams) {
                     inputs[o.id] = String(o.rule.weightGrams);
                     hasWeightFormat = true;
-                } else if (o.inferredWeightGrams && /\b\d+(?:[.,]\d+)?\s*(?:g|gr|grs|kg|kilo|kilos|gramos?)\b/i.test(o.name)) {
+                } else if (o.inferredWeightGrams && Number(o.inferredWeightGrams) >= 50) {
                     inputs[o.id] = String(o.inferredWeightGrams);
                     hasWeightFormat = true;
                 } else {
@@ -756,6 +756,25 @@ export default function SheetsTab({ inventory, onInventoryRefresh, initialProduc
                                         const showProteinRow = proteinGroups.length > 0 && usesCevicheRule && gramsVal > 0;
                                         const showBaseRows = baseItems.length > 0 && baseWeightNum > 0 && gramsVal > 0;
 
+                                        const protGrams = showProteinRow ? cevicheProteinGrams(gramsVal) : 0;
+                                        const seenProt = new Set<string>();
+                                        const protBreakdowns = showProteinRow
+                                            ? proteinGroups
+                                                .flatMap((pg: any) => pg.options || [])
+                                                .map((po: any) => {
+                                                    const inv = po.inventoryItemId ? inventory.find((x) => x.id === po.inventoryItemId) : null;
+                                                    if (!inv || inv.unit !== 'KG' || !(Number(inv.costPerUnit) > 0)) return null;
+                                                    if (seenProt.has(po.name)) return null;
+                                                    seenProt.add(po.name);
+                                                    const protCost = Math.round((protGrams / 1000) * Number(inv.costPerUnit));
+                                                    return { name: po.name, protCost, totalCost: scaledCost + protCost };
+                                                })
+                                                .filter(Boolean)
+                                                .sort((a: any, b: any) => a.totalCost - b.totalCost) as { name: string; protCost: number; totalCost: number }[]
+                                            : [];
+                                        const minTotalCost = protBreakdowns.length > 0 ? protBreakdowns[0].totalCost : scaledCost;
+                                        const maxTotalCost = protBreakdowns.length > 0 ? protBreakdowns[protBreakdowns.length - 1].totalCost : scaledCost;
+
                                         return (
                                             <div key={opt.id} className="p-4 rounded-2xl border border-slate-200 bg-slate-50/50 space-y-2.5">
                                                 <div className="flex items-center justify-between gap-2">
@@ -763,11 +782,16 @@ export default function SheetsTab({ inventory, onInventoryRefresh, initialProduc
                                                         <p className="font-black text-base text-slate-900">{opt.name}</p>
                                                         <p className="text-[11px] font-bold text-slate-500">
                                                             Venta: ${Number(opt.effectivePrice || 0).toLocaleString('es-CL')}
-                                                            {scaledCost > 0 && (
-                                                                <span className="text-emerald-700 ml-2">
-                                                                    · Costo: ${scaledCost.toLocaleString('es-CL')}
+                                                            {protBreakdowns.length > 0 ? (
+                                                                <span className="text-emerald-700 ml-2 font-black">
+                                                                    · Costo total: ${minTotalCost.toLocaleString('es-CL')}
+                                                                    {maxTotalCost !== minTotalCost ? ` – $${maxTotalCost.toLocaleString('es-CL')}` : ''}
                                                                 </span>
-                                                            )}
+                                                            ) : scaledCost > 0 ? (
+                                                                <span className="text-emerald-700 ml-2">
+                                                                    · Costo base: ${scaledCost.toLocaleString('es-CL')}
+                                                                </span>
+                                                            ) : null}
                                                         </p>
                                                     </div>
 
@@ -781,22 +805,51 @@ export default function SheetsTab({ inventory, onInventoryRefresh, initialProduc
                                                 {(showProteinRow || showBaseRows) && (
                                                     <div className="bg-white rounded-xl p-2.5 border border-slate-100 space-y-1 text-xs">
                                                         {showProteinRow && (
-                                                            <div className={`flex justify-between text-orange-700 ${showBaseRows ? 'pb-1 mb-1 border-b border-orange-100' : ''}`}>
-                                                                <span>Proteína</span>
-                                                                <span className="font-black">{cevicheProteinGrams(gramsVal)} g</span>
-                                                            </div>
-                                                        )}
-                                                        {showBaseRows && baseItems.map((bi, i) => {
-                                                            const scaledBaseQty = toBaseQty(Number(bi.quantity) || 0, bi.unit, bi.invUnit) * scale;
-                                                            return (
-                                                                <div key={i} className="flex justify-between text-slate-700">
-                                                                    <span>{bi.name}</span>
-                                                                    <span className="font-black text-slate-900">
-                                                                        {formatScaledQty(scaledBaseQty, bi.invUnit)}
+                                                            <div className={`space-y-1 ${showBaseRows ? 'pb-1.5 mb-1.5 border-b border-orange-100' : ''}`}>
+                                                                <div className="flex justify-between text-orange-700">
+                                                                    <span className="font-bold">Proteína ({protGrams} g)</span>
+                                                                    <span className="font-black">
+                                                                        {protBreakdowns.length > 0
+                                                                            ? `$${protBreakdowns[0].protCost.toLocaleString('es-CL')} – $${protBreakdowns[protBreakdowns.length - 1].protCost.toLocaleString('es-CL')}`
+                                                                            : `${protGrams} g`}
                                                                     </span>
                                                                 </div>
-                                                            );
-                                                        })}
+                                                                {protBreakdowns.length > 0 && (
+                                                                    <div className="flex flex-wrap gap-1 pt-0.5">
+                                                                        {protBreakdowns.map((pb) => (
+                                                                            <span
+                                                                                key={pb.name}
+                                                                                className="px-2 py-0.5 rounded-lg bg-orange-50 text-orange-800 text-[10px] font-bold"
+                                                                                title={`Proteína $${pb.protCost.toLocaleString('es-CL')} + Base $${scaledCost.toLocaleString('es-CL')}`}
+                                                                            >
+                                                                                {pb.name}: <strong>${pb.totalCost.toLocaleString('es-CL')}</strong>
+                                                                            </span>
+                                                                        ))}
+                                                                    </div>
+                                                                )}
+                                                            </div>
+                                                        )}
+                                                        {showBaseRows && (
+                                                            <>
+                                                                {baseItems.map((bi, i) => {
+                                                                    const scaledBaseQty = toBaseQty(Number(bi.quantity) || 0, bi.unit, bi.invUnit) * scale;
+                                                                    return (
+                                                                        <div key={i} className="flex justify-between text-slate-700">
+                                                                            <span>{bi.name}</span>
+                                                                            <span className="font-black text-slate-900">
+                                                                                {formatScaledQty(scaledBaseQty, bi.invUnit)}
+                                                                            </span>
+                                                                        </div>
+                                                                    );
+                                                                })}
+                                                                {scaledCost > 0 && (
+                                                                    <div className="flex justify-between text-[11px] font-black text-slate-500 pt-1 mt-1 border-t border-slate-100">
+                                                                        <span>Subtotal base</span>
+                                                                        <span>${scaledCost.toLocaleString('es-CL')}</span>
+                                                                    </div>
+                                                                )}
+                                                            </>
+                                                        )}
                                                     </div>
                                                 )}
                                             </div>
