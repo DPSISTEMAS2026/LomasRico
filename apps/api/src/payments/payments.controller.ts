@@ -1,9 +1,10 @@
 import { Controller, Post, Get, Body, Param, Query, HttpCode, Headers, ForbiddenException, Req } from '@nestjs/common';
 import { PaymentsService } from './payments.service';
 import { CreatePaymentDto } from './dto/payment.dto';
-import { FLOOR_ROLES, MANAGER_ROLES, Public, STAFF_ROLES } from '../auth/access';
+import { CASH_ROLES, FLOOR_ROLES, MANAGER_ROLES, Public, STAFF_ROLES } from '../auth/access';
 import { Roles } from '../auth/roles.decorator';
 import { TuuTerminalService, cardTerminalKind } from './tuu-terminal.service';
+import { TerminalFinalizeService, type PosTerminalDraft } from './terminal-finalize.service';
 import { webPaymentProvider } from './tuu-online.service';
 import { StoreSettingsService } from '../store-settings/store-settings.service';
 
@@ -12,6 +13,7 @@ export class PaymentsController {
     constructor(
         private readonly paymentsService: PaymentsService,
         private readonly terminal: TuuTerminalService,
+        private readonly terminalFinalize: TerminalFinalizeService,
         private readonly store: StoreSettingsService,
     ) { }
 
@@ -82,16 +84,33 @@ export class PaymentsController {
         return { web: webPaymentProvider(), cardTerminal: cardTerminalKind() };
     }
 
-    /** Envía un cobro con tarjeta a la máquina TUU (RemotePayment: solo débito/crédito). */
+    /** Envía un cobro con tarjeta a la máquina Point/TUU y respalda el borrador del carrito en DB + watcher servidor. */
     @Roles(...FLOOR_ROLES)
     @Post('terminal/charge')
-    terminalCharge(@Body() body: { amount: number; method: 'CREDIT' | 'DEBIT'; reference?: string }, @Req() req: any) {
-        return this.terminal.charge({ amount: body?.amount, method: body?.method, reference: body?.reference || '', actorId: req.user?.userId });
+    async terminalCharge(
+        @Body() body: { amount: number; method: 'CREDIT' | 'DEBIT'; reference?: string; draft?: PosTerminalDraft },
+        @Req() req: any,
+    ) {
+        const user = req.user;
+        const canAutoFinalizePos = !!user && CASH_ROLES.includes(user.role) && Array.isArray(body?.draft?.items) && body.draft!.items.length > 0;
+        const draftToSave = body?.draft && typeof body.draft === 'object' ? (body.draft as unknown as Record<string, unknown>) : undefined;
+        const result = await this.terminal.charge({
+            amount: body?.amount,
+            method: body?.method,
+            reference: body?.reference || '',
+            actorId: user?.userId,
+            draft: draftToSave,
+        });
+        if (canAutoFinalizePos && result?.key) {
+            this.terminalFinalize.watchPosDraft(result.key, body.draft!, { id: user.userId, role: user.role });
+        }
+        return result;
     }
 
     @Roles(...FLOOR_ROLES)
     @Post('terminal/:key/cancel')
     terminalCancel(@Param('key') key: string) {
+        this.terminalFinalize.stop(key);
         return this.terminal.cancel(key);
     }
 

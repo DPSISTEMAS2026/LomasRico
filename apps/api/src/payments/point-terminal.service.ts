@@ -58,7 +58,7 @@ export class PointTerminalService {
         return data;
     }
 
-    async charge(input: { amount: number; method: TerminalMethod; reference: string; actorId?: string }) {
+    async charge(input: { amount: number; method: TerminalMethod; reference: string; actorId?: string; draft?: Record<string, unknown> }) {
         const amount = Math.round(Number(input.amount));
         if (!(amount >= 100)) throw new BadRequestException('El monto mínimo para cobrar en la máquina es $100');
         const terminalId = String(process.env.MERCADOPAGO_POINT_TERMINAL_ID || DEFAULT_POINT_TERMINAL).trim();
@@ -90,7 +90,12 @@ export class PointTerminalService {
             actorId: input.actorId,
             amount,
             reason: reference || null,
-            details: { key, method, provider: 'POINT' },
+            details: {
+                key,
+                method,
+                provider: 'POINT',
+                ...(input.draft ? { draft: input.draft } : {}),
+            },
         });
         this.logger.log(`Point charge method=${method} amount=${amount} order=${key.slice(0, 8)}`);
         return { key, amount, method };

@@ -5,6 +5,7 @@ import { ValidateSaleItemDto } from './dto/validate-item.dto';
 import { CASH_ROLES, KITCHEN_ROLES, MANAGER_ROLES, Public } from '../auth/access';
 import { Roles } from '../auth/roles.decorator';
 import { AuditService } from '../audit/audit.service';
+import { PrismaService } from '../database/prisma.service';
 import { StoreSettingsService, WEB_DELIVERY_PAUSED_MESSAGE } from '../store-settings/store-settings.service';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -25,6 +26,7 @@ export class SalesController {
         private readonly salesService: SalesService,
         private readonly audit: AuditService,
         private readonly store: StoreSettingsService,
+        private readonly prisma: PrismaService,
     ) { }
 
     /**
@@ -47,15 +49,21 @@ export class SalesController {
             }
             const sale: any = await this.salesService.create(createSaleDto);
             if (Number(sale?.discount) > 0) {
-                await this.audit.log({
-                    action: 'DISCOUNT',
-                    actorId: user.userId,
-                    saleId: sale.id,
-                    saleCode: sale.code,
-                    amount: Number(sale.discount),
-                    reason: (createSaleDto as any).discountReason || null,
-                    details: { discountType: sale.discountType, total: Number(sale.total) },
+                const alreadyLogged = await this.prisma.auditLog.findFirst({
+                    where: { action: 'DISCOUNT', saleId: sale.id },
+                    select: { id: true },
                 });
+                if (!alreadyLogged) {
+                    await this.audit.log({
+                        action: 'DISCOUNT',
+                        actorId: user.userId,
+                        saleId: sale.id,
+                        saleCode: sale.code,
+                        amount: Number(sale.discount),
+                        reason: (createSaleDto as any).discountReason || null,
+                        details: { discountType: sale.discountType, total: Number(sale.total) },
+                    });
+                }
             }
             return sale;
         }

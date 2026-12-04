@@ -12,6 +12,7 @@ interface Props {
     amount: number;
     method: TerminalCardMethod;
     reference: string;
+    draft?: Record<string, unknown>;
     onPaid: (key: string) => void | Promise<void>;
     onClose: () => void;
 }
@@ -23,7 +24,7 @@ const METHOD_LABEL: Record<TerminalCardMethod, string> = {
     CREDIT: 'Crédito Mercado Pago',
 };
 
-export function TerminalChargeModal({ amount, method, reference, onPaid, onClose }: Props) {
+export function TerminalChargeModal({ amount, method, reference, draft, onPaid, onClose }: Props) {
     const [phase, setPhase] = useState<Phase>('sending');
     const [status, setStatus] = useState('PENDING');
     const [error, setError] = useState('');
@@ -64,7 +65,7 @@ export function TerminalChargeModal({ amount, method, reference, onPaid, onClose
 
     useEffect(() => {
         if (charge.current?.attempt !== attempt) {
-            charge.current = { attempt, request: startTerminalCharge(amount, method, reference) };
+            charge.current = { attempt, request: startTerminalCharge(amount, method, reference, draft) };
         }
         doneRef.current = false;
         submittedRef.current = false;

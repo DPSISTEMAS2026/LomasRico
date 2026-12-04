@@ -209,10 +209,11 @@ export async function startTerminalCharge(
     amount: number,
     method: 'CREDIT' | 'DEBIT',
     reference: string,
+    draft?: Record<string, unknown>,
 ): Promise<{ key: string }> {
     return jsonOrThrow(await authFetch(`${API_URL}/payments/terminal/charge`, {
         method: 'POST',
-        body: JSON.stringify({ amount, method, reference }),
+        body: JSON.stringify({ amount, method, reference, ...(draft ? { draft } : {}) }),
     }), 'No se pudo enviar el cobro a la máquina');
 }
 

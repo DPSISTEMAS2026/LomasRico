@@ -9,11 +9,13 @@ import { ShippingModule } from '../shipping/shipping.module';
 import { MailModule } from '../mail/mail.module';
 import { TuuModule } from './tuu.module';
 import { StoreSettingsModule } from '../store-settings/store-settings.module';
+import { SalesModule } from '../sales/sales.module';
+import { TerminalFinalizeService } from './terminal-finalize.service';
 
 @Module({
-    imports: [KitchenModule, DatabaseModule, ShippingModule, MailModule, TuuModule, StoreSettingsModule, AvailabilityModule, InventoryV2Module],
+    imports: [KitchenModule, DatabaseModule, ShippingModule, MailModule, TuuModule, StoreSettingsModule, AvailabilityModule, InventoryV2Module, SalesModule],
     controllers: [PaymentsController],
-    providers: [PaymentsService],
+    providers: [PaymentsService, TerminalFinalizeService],
     exports: [PaymentsService],
 })
 export class PaymentsModule { }

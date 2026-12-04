@@ -62,7 +62,7 @@ export default function POSPage() {
     const [shippingAddress, setShippingAddress] = useState('');
     const [shippingStatus, setShippingStatus] = useState<'idle' | 'loading' | 'ok' | 'error'>('idle');
     const [paymentMethod, setPaymentMethod] = useState<PosPaymentMethod>('DEBIT');
-    const [terminalCharge, setTerminalCharge] = useState<number | null>(null);
+    const [terminalCharge, setTerminalCharge] = useState<{ amount: number; draft: Record<string, unknown> } | null>(null);
     const [paidTerminal, setPaidTerminal] = useState<{ key: string; amount: number } | null>(null);
     const [orderToast, setOrderToast] = useState<string | null>(null);
     const [cashReceived, setCashReceived] = useState<number>(0);
@@ -273,32 +273,47 @@ export default function POSPage() {
 
     const handleCheckout = async (chargedKey?: string, opts?: { throwOnError?: boolean }) => {
         if (isSubmitting || cart.length === 0) return;
-        let terminalPaymentKey: string | undefined;
-        if (isTerminalPayMethod(paymentMethod)) {
-            terminalPaymentKey = chargedKey ?? (paidTerminal?.amount === Math.round(chargeTotal) ? paidTerminal.key : undefined);
-            if (!terminalPaymentKey) { setTerminalCharge(Math.round(chargeTotal)); return; }
-        }
-        setIsSubmitting(true);
         const contactName = (selectedCustomer?.name || guestName).trim();
         const contactPhone = (selectedCustomer?.phone || guestPhone).trim();
         const contact = contactName || contactPhone ? { name: contactName, phone: contactPhone } : undefined;
         const customerInfo = [contactName, contactPhone].filter(Boolean).join(' · ') || undefined;
+        const saleOptions = {
+            channel: 'POS',
+            paymentMethod,
+            shiftId: activeShift?.id || undefined,
+            userId: selectedCustomer?.id || user?.id,
+            shippingData: shippingCost > 0 || contact
+                ? { ...(shippingCost > 0 ? { cost: shippingCost, address: shippingAddress || 'POS_Manual' } : {}), ...(contact ? { contact } : {}) }
+                : undefined,
+            discount: discount > 0 ? discount : undefined,
+            discountType: discount > 0 ? discountType : undefined,
+            note: orderNote || undefined,
+            fulfillmentType: 'TAKEAWAY',
+            tipPercent: tipPercent || undefined,
+            tipAmount: tipPercent > 0 ? undefined : (Math.round(Number(tipManual) || 0) || undefined),
+        };
+        let terminalPaymentKey: string | undefined;
+        if (isTerminalPayMethod(paymentMethod)) {
+            terminalPaymentKey = chargedKey ?? (paidTerminal?.amount === Math.round(chargeTotal) ? paidTerminal.key : undefined);
+            if (!terminalPaymentKey) {
+                const draft: Record<string, unknown> = {
+                    ...saleOptions,
+                    items: cart.map((i) => ({
+                        sellingProductId: i.productId,
+                        quantity: i.quantity,
+                        modifiers: i.modifiers,
+                    })),
+                    itemsSummary: cart.map((i) => `${i.quantity}x ${i.name}`),
+                };
+                setTerminalCharge({ amount: Math.round(chargeTotal), draft });
+                return;
+            }
+        }
+        setIsSubmitting(true);
         try {
             const saleRes = await createSale(cart, {
-                channel: 'POS',
-                paymentMethod,
-                shiftId: activeShift?.id || undefined,
-                userId: selectedCustomer?.id || user?.id,
-                shippingData: shippingCost > 0 || contact
-                    ? { ...(shippingCost > 0 ? { cost: shippingCost, address: shippingAddress || 'POS_Manual' } : {}), ...(contact ? { contact } : {}) }
-                    : undefined,
-                discount: discount > 0 ? discount : undefined,
-                discountType: discount > 0 ? discountType : undefined,
-                note: orderNote || undefined,
-                fulfillmentType: 'TAKEAWAY',
+                ...saleOptions,
                 terminalPaymentKey,
-                tipPercent: tipPercent || undefined,
-                tipAmount: tipPercent > 0 ? undefined : (Math.round(Number(tipManual) || 0) || undefined),
             } as any);
 
             setPaidTerminal(null);
@@ -1056,12 +1071,13 @@ export default function POSPage() {
 
             {terminalCharge !== null && isTerminalPayMethod(paymentMethod) && (
                 <TerminalChargeModal
-                    amount={terminalCharge}
+                    amount={terminalCharge.amount}
                     method={paymentMethod}
                     reference="POS"
+                    draft={terminalCharge.draft}
                     onClose={() => setTerminalCharge(null)}
                     onPaid={async (key) => {
-                        setPaidTerminal({ key, amount: terminalCharge });
+                        setPaidTerminal({ key, amount: terminalCharge.amount });
                         await handleCheckout(key, { throwOnError: true });
                     }}
                 />

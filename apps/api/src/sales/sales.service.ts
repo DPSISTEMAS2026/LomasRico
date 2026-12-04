@@ -414,12 +414,24 @@ export class SalesService {
         // Sumar envío DESPUÉS del descuento y puntos para no descontar sobre el despacho
         totalAmount += computedShippingCost;
 
-        // RemotePayment Haulmer solo tarjeta (1/2). Efectivo/transferencia: boleta en app Pago de la TUU, sin este cobro remoto.
+        // RemotePayment Haulmer / Point solo tarjeta (1/2). Efectivo/transferencia no usa este cobro remoto.
         const needsTerminal = channel === 'POS'
             && cardTerminalEnabled()
             && (paymentMethod === 'DEBIT' || paymentMethod === 'CREDIT');
+        const rawTerminalKey = String((createSaleDto as any).terminalPaymentKey || '').trim();
+        if (needsTerminal && rawTerminalKey) {
+            // Idempotencia: si el watcher del servidor (o un reintento del celular) ya creó la venta recién,
+            // devolvemos esa misma venta sin duplicar ni lanzar error.
+            const alreadyCreated = await this.prisma.sale.findFirst({
+                where: { shippingData: { path: ['terminalPayment', 'key'], equals: rawTerminalKey } },
+                include: { items: true },
+            });
+            if (alreadyCreated && Date.now() - new Date(alreadyCreated.createdAt).getTime() < 15 * 60_000) {
+                return alreadyCreated;
+            }
+        }
         const terminalPayment = needsTerminal
-            ? await this.terminal.assertPaid((createSaleDto as any).terminalPaymentKey, totalAmount + tipAmount)
+            ? await this.terminal.assertPaid(rawTerminalKey || undefined, totalAmount + tipAmount)
             : null;
         const savedMethod = terminalPayment?.method || paymentMethod;
         const promoMeta = appliedPromo
@@ -447,6 +459,15 @@ export class SalesService {
 
         // Transaction (timeout extendido para pedidos con modificadores dinámicos)
         return this.prisma.$transaction(async (tx: any) => {
+            if (terminalPayment?.key) {
+                // Lock transaccional por clave de máquina: serializa carrera entre el celular y el watcher del servidor.
+                await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${terminalPayment.key}))`;
+                const concurrentSale = await tx.sale.findFirst({
+                    where: { shippingData: { path: ['terminalPayment', 'key'], equals: terminalPayment.key } },
+                    include: { items: true },
+                });
+                if (concurrentSale) return concurrentSale;
+            }
             let finalShiftId = shiftId;
             const operator = (createSaleDto as any).operator as { id: string; role: string } | undefined;
             const operatorIsManager = operator && (operator.role === 'OWNER' || operator.role === 'ADMIN');

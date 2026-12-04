@@ -121,7 +121,7 @@ export class TuuTerminalService {
     }
 
     /** Envía el cobro a la máquina. Devuelve la clave para seguir su estado. */
-    async charge(input: { amount: number; method: TerminalMethod; reference: string; actorId?: string }) {
+    async charge(input: { amount: number; method: TerminalMethod; reference: string; actorId?: string; draft?: Record<string, unknown> }) {
         if (cardTerminalKind() === 'point') return this.point.charge(input);
         if (!cardTerminalEnabled()) throw new ServiceUnavailableException('La máquina TUU no está configurada');
         const amount = Math.round(Number(input.amount));
@@ -174,13 +174,13 @@ export class TuuTerminalService {
         }
         this.requested.set(key, { amount, method, at: Date.now() });
         for (const [k, v] of this.requested) if (Date.now() - v.at > 6 * 60 * 60_000) this.requested.delete(k);
-        // Si la venta no se registra después de cobrar, la clave solo queda acá para recuperarla.
+        // Si la venta no se registra después de cobrar, la clave y el borrador del carrito quedan acá para recuperarla.
         await this.audit.log({
             action: 'TERMINAL_CHARGE',
             actorId: input.actorId,
             amount,
             reason: reference || null,
-            details: { key, method },
+            details: { key, method, ...(input.draft ? { draft: input.draft } : {}) },
         });
         // #region agent log
         dbg('H3', 'tuu.charge.accepted', { method, paymentMethod, keyPrefix: key.slice(0, 8) });
