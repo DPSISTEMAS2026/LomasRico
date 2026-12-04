@@ -64,6 +64,7 @@ export default function POSPage() {
     const [paymentMethod, setPaymentMethod] = useState<PosPaymentMethod>('DEBIT');
     const [terminalCharge, setTerminalCharge] = useState<number | null>(null);
     const [paidTerminal, setPaidTerminal] = useState<{ key: string; amount: number } | null>(null);
+    const [orderToast, setOrderToast] = useState<string | null>(null);
     const [cashReceived, setCashReceived] = useState<number>(0);
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [activeShift, setActiveShift] = useState<CashierShift | null>(null);
@@ -270,7 +271,7 @@ export default function POSPage() {
         }
     };
 
-    const handleCheckout = async (chargedKey?: string) => {
+    const handleCheckout = async (chargedKey?: string, opts?: { throwOnError?: boolean }) => {
         if (isSubmitting || cart.length === 0) return;
         let terminalPaymentKey: string | undefined;
         if (isTerminalPayMethod(paymentMethod)) {
@@ -309,19 +310,24 @@ export default function POSPage() {
                 MP: 'Mercado Pago Point',
                 FOOD: 'Alimentación',
             };
-            // Cuenta larga → impresora por defecto (comandera única).
-            // Sin alert previo: el diálogo nativo de print no debe quedar bloqueado.
-            // Si cobro TUU, la boleta fiscal sale sola en la máquina Haulmer.
-            // Si la pestaña Cocina está abierta, también imprime la comanda de cocina en la misma impresora.
-            setLastSaleForPrint({
-                code: saleRes.code,
-                items: [...cart],
-                customerInfo,
-                total: Math.round(total),
-                paymentLabel: paymentLabels[saleRes.paymentMethod] || paymentLabels[paymentMethod] || paymentMethod,
-                tipAmount: Math.round(Number(saleRes.shippingData?.tip?.amount ?? 0)),
-                tipPercent: Number(saleRes.shippingData?.tip?.percent ?? 0),
-            });
+            // Cuenta larga → impresora por defecto (solo en PC; en celular no abrir AirPrint/impresión móvil).
+            // La comanda de cocina se imprime automáticamente desde la pestaña Cocina en el PC del local.
+            const isMobilePhone = typeof window !== 'undefined'
+                && window.innerWidth < 1024
+                && window.matchMedia?.('(pointer: coarse)').matches;
+            if (!isMobilePhone) {
+                setLastSaleForPrint({
+                    code: saleRes.code,
+                    items: [...cart],
+                    customerInfo,
+                    total: Math.round(total),
+                    paymentLabel: paymentLabels[saleRes.paymentMethod] || paymentLabels[paymentMethod] || paymentMethod,
+                    tipAmount: Math.round(Number(saleRes.shippingData?.tip?.amount ?? 0)),
+                    tipPercent: Number(saleRes.shippingData?.tip?.percent ?? 0),
+                });
+            }
+            setOrderToast(`Pedido ${saleRes.code || ''} enviado a cocina`.trim());
+            setTimeout(() => setOrderToast(null), 3500);
             setCart([]);
             setTipPercent(0);
             setTipManual('');
@@ -339,6 +345,7 @@ export default function POSPage() {
             loadProducts();
             loadActiveShift();
         } catch (e: any) {
+            if (opts?.throwOnError) throw e;
             alert(terminalPaymentKey
                 ? `El pago en la máquina quedó aprobado, pero la venta no se registró: ${e.message}. Vuelve a cobrar sin pasar la tarjeta de nuevo.`
                 : `Error en la venta: ${e.message}`);
@@ -1041,16 +1048,21 @@ export default function POSPage() {
                 />
             )}
 
+            {orderToast && (
+                <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[130] bg-emerald-600 text-white px-5 py-3 rounded-2xl shadow-xl font-black uppercase italic text-xs tracking-wide">
+                    {orderToast}
+                </div>
+            )}
+
             {terminalCharge !== null && isTerminalPayMethod(paymentMethod) && (
                 <TerminalChargeModal
                     amount={terminalCharge}
                     method={paymentMethod}
                     reference="POS"
                     onClose={() => setTerminalCharge(null)}
-                    onPaid={(key) => {
+                    onPaid={async (key) => {
                         setPaidTerminal({ key, amount: terminalCharge });
-                        setTerminalCharge(null);
-                        void handleCheckout(key);
+                        await handleCheckout(key, { throwOnError: true });
                     }}
                 />
             )}

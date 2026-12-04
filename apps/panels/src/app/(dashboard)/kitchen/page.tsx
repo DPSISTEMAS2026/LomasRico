@@ -217,12 +217,7 @@ export default function KitchenPage() {
         const res = await authFetch(`${API_URL}${path}`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const html = await res.text();
-        const hasOnloadPrint = /onload\s*=\s*["']?\s*window\.print/i.test(html);
-        const paperMeta = html.match(/x-comanda-paper"\s+content="([^"]+)"/i)?.[1] || 'unknown';
-        // #region agent log
-        fetch('http://127.0.0.1:7828/ingest/0cf486ac-6acc-4365-b51d-aafc32d937ed',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'88a466'},body:JSON.stringify({sessionId:'88a466',runId:'comanda-print',hypothesisId:'H1',location:'kitchen/page.tsx:openPrintHtml',message:'print job queued once',data:{path,silent:!!opts?.silent,hasOnloadPrint,paperMeta,htmlLen:html.length},timestamp:Date.now()})}).catch(()=>{});
-        // #endregion
-        // iframe: evita bloqueo de popups al auto-imprimir pedidos web
+        // iframe: evita bloqueo de popups al auto-imprimir pedidos web, salón y móvil
         const iframe = document.createElement('iframe');
         iframe.setAttribute('aria-hidden', 'true');
         iframe.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;opacity:0;pointer-events:none';
@@ -238,10 +233,10 @@ export default function KitchenPage() {
             }
             return;
         }
-        doc.open();
-        doc.write(html);
-        doc.close();
+        let printed = false;
         const runPrint = () => {
+            if (printed) return;
+            printed = true;
             try {
                 iframe.contentWindow?.focus();
                 // Una sola impresión: el HTML ya no trae onload=window.print()
@@ -251,12 +246,12 @@ export default function KitchenPage() {
             }
             setTimeout(() => iframe.remove(), 60_000);
         };
-        // Esperar a que el HTML de la comanda cargue tipografías/imágenes
-        if (iframe.contentWindow?.document.readyState === 'complete') {
-            setTimeout(runPrint, 400);
-        } else {
-            iframe.onload = () => setTimeout(runPrint, 400);
-        }
+        // Adjuntar onload ANTES de doc.write/close + fallback para evitar carreras en Chromium
+        iframe.onload = () => setTimeout(runPrint, 250);
+        doc.open();
+        doc.write(html);
+        doc.close();
+        setTimeout(runPrint, 550);
     }, []);
 
     const printTicket = useCallback((id: string) => {
@@ -294,7 +289,12 @@ export default function KitchenPage() {
                 const freshIds = fresh.map((t: any) => t.id as string);
                 if (freshIds.length > 0) {
                     playNotificationSound();
-                    enqueueAutoPrint(fresh.filter((t: any) => t.status === 'WAITING').map((t: any) => t.id as string));
+                    // Auto-imprimir tanto WAITING (POS/Web/Móvil) como PREPARING (Salón/Mesas)
+                    enqueueAutoPrint(
+                        fresh
+                            .filter((t: any) => t.status === 'WAITING' || t.status === 'PREPARING')
+                            .map((t: any) => t.id as string),
+                    );
                 }
             }
             prevTicketIds.current = ids;
@@ -347,20 +347,25 @@ export default function KitchenPage() {
     }, [ensureAudio]);
 
     useEffect(() => {
+        const markPrinterAlive = () => {
+            try { localStorage.setItem('lr_kitchen_printer_alive', String(Date.now())); } catch { /* ignore */ }
+        };
+        markPrinterAlive();
         loadIfChanged();
-        // Poll cada 3s (version DB) + full cada 60s por si acaso
+        // Poll cada 3s (version DB) + full cada 60s incluso en segundo plano para no perder pedidos de móvil/salón/web
         const check = setInterval(() => {
-            if (document.hidden) return;
+            markPrinterAlive();
             if (alarmOnRef.current) void ensureAudio();
             loadIfChanged();
         }, 3000);
-        const full = setInterval(() => { if (!document.hidden) loadTickets(); }, 60_000);
+        const full = setInterval(() => { loadTickets(); }, 60_000);
         const onVisible = () => { if (!document.hidden) loadIfChanged(); };
         document.addEventListener('visibilitychange', onVisible);
         return () => {
             clearInterval(check);
             clearInterval(full);
             document.removeEventListener('visibilitychange', onVisible);
+            try { localStorage.removeItem('lr_kitchen_printer_alive'); } catch { /* ignore */ }
         };
     }, [loadIfChanged, loadTickets, ensureAudio]);
 

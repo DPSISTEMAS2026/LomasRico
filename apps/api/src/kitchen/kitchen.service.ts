@@ -538,7 +538,7 @@ export class KitchenService {
         <div class="order">${channel}</div>
         ${guestName ? `<div style="font-size:14px;font-weight:bold;margin-top:3px;">${guestName}</div>` : ''}
         ${ticket.batchNumber ? `<div style="font-size:11px;font-weight:700;margin-top:2px;">Tanda ${ticket.batchNumber}</div>` : ''}
-        <div class="code">#${orderCode}</div>
+        <div class="code">#${String(orderCode).replace(/^#+/, '')}</div>
     </div>
     <div class="meta">
         <span>${date}</span>

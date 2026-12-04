@@ -184,6 +184,7 @@ export const BoletaPrinter = forwardRef<HTMLDivElement, BoletaProps>(({
                         : 'La propina es voluntaria · Documento no válido como boleta'}
                 </div>
             </div>
+            <div style={{ height: '12mm' }} aria-hidden="true" />
         </div>
     );
 });

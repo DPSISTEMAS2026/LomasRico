@@ -63,6 +63,8 @@ export default function SalonTablePage() {
     const [terminalCharge, setTerminalCharge] = useState<{ guestId?: string; amount: number; method: TerminalPayMethod } | null>(null);
     const [paidTerminal, setPaidTerminal] = useState<{ guestId?: string; amount: number; key: string } | null>(null);
     const nameRef = useRef<HTMLInputElement>(null);
+    const pendingLeaveRef = useRef(false);
+    const [kitchenToast, setKitchenToast] = useState<string | null>(null);
     const [printSale, setPrintSale] = useState<{
         code: string;
         items: CartItem[];
@@ -315,6 +317,11 @@ export default function SalonTablePage() {
         }
     };
 
+    const isMobilePhone = () =>
+        typeof window !== 'undefined'
+        && window.innerWidth < 1024
+        && window.matchMedia?.('(pointer: coarse)').matches;
+
     const sendKitchen = async () => {
         if (!guestId || pendingItems.length === 0) return;
         setBusy(true);
@@ -325,13 +332,23 @@ export default function SalonTablePage() {
             });
             const data = await res.json();
             if (!res.ok) throw new Error(data.message || 'No se pudo enviar a cocina');
-            setPrintSale({
-                code: data.sale?.code || '',
-                items: pendingItems,
-                channel: data.ticket?.label || `MESA ${table?.number}`,
-                guestName: guest?.name,
-            });
+            // La pestaña Cocina en el PC auto-imprime todas las comandas de Salón.
+            // Solo imprimir localmente como respaldo en PC si Cocina no está abierta en este navegador.
+            let kitchenAliveHere = false;
+            try {
+                kitchenAliveHere = Date.now() - Number(localStorage.getItem('lr_kitchen_printer_alive') || 0) < 15_000;
+            } catch { /* ignore */ }
+            if (!isMobilePhone() && !kitchenAliveHere) {
+                setPrintSale({
+                    code: data.sale?.code || '',
+                    items: pendingItems,
+                    channel: data.ticket?.label || `MESA ${table?.number}`,
+                    guestName: guest?.name,
+                });
+            }
             setTable(data.table);
+            setKitchenToast(`Comanda enviada a cocina (${data.sale?.code || `Mesa ${table?.number}`})`);
+            setTimeout(() => setKitchenToast(null), 3500);
         } catch (e: any) {
             alert(e.message);
         } finally {
@@ -373,7 +390,13 @@ export default function SalonTablePage() {
     const terminalFailMessage = (e: any) =>
         `El pago en la máquina quedó aprobado, pero no se registró: ${e.message}. Vuelve a cobrar sin pasar la tarjeta de nuevo.`;
 
-    const payGuest = async (targetGuestId: string | undefined, method: PosPaymentMethod, terminalPaymentKey?: string, tipPct = 0) => {
+    const payGuest = async (
+        targetGuestId: string | undefined,
+        method: PosPaymentMethod,
+        terminalPaymentKey?: string,
+        tipPct = 0,
+        opts?: { throwOnError?: boolean; deferNavigate?: boolean },
+    ) => {
         const payId = targetGuestId || guestId;
         const payGuestRow = table?.guests?.find((g: any) => g.id === payId);
         const payItems: CartItem[] = (payGuestRow?.openSale?.items || []).map((item: any) => ({
@@ -396,28 +419,32 @@ export default function SalonTablePage() {
             const data = await res.json();
             if (!res.ok) throw new Error(data.message || 'No se pudo cobrar');
             if (terminalPaymentKey) setPaidTerminal(null);
-            setPrintSale({
-                code: data.sale?.code || '',
-                items: payItems,
-                channel: `MESA ${table?.number}`,
-                guestName: payGuestRow?.name,
-                kind: 'account',
-                mode: 'guest',
-                tipPercent: tipPct,
-                guests: [{
-                    name: payGuestRow?.name || 'Comensal',
+            if (!isMobilePhone()) {
+                setPrintSale({
+                    code: data.sale?.code || '',
                     items: payItems,
+                    channel: `MESA ${table?.number}`,
+                    guestName: payGuestRow?.name,
+                    kind: 'account',
+                    mode: 'guest',
+                    tipPercent: tipPct,
+                    guests: [{
+                        name: payGuestRow?.name || 'Comensal',
+                        items: payItems,
+                        total: Number(payGuestRow?.openSale?.total || 0),
+                    }],
                     total: Number(payGuestRow?.openSale?.total || 0),
-                }],
-                total: Number(payGuestRow?.openSale?.total || 0),
-            });
+                });
+            }
             setShowBill(false);
             setTable(data.table);
             setGuestId(data.table.guests?.[0]?.id || null);
             if (!data.table.guests?.length) {
-                router.push('/salon');
+                if (opts?.deferNavigate) pendingLeaveRef.current = true;
+                else router.push('/salon');
             }
         } catch (e: any) {
+            if (opts?.throwOnError) throw e;
             alert(terminalPaymentKey ? terminalFailMessage(e) : e.message);
         } finally {
             setBusy(false);
@@ -500,7 +527,12 @@ export default function SalonTablePage() {
         setShowBill(true);
     };
 
-    const payAll = async (method: PosPaymentMethod, terminalPaymentKey?: string, tipPct = 0) => {
+    const payAll = async (
+        method: PosPaymentMethod,
+        terminalPaymentKey?: string,
+        tipPct = 0,
+        opts?: { throwOnError?: boolean },
+    ) => {
         setBusy(true);
         try {
             const res = await authFetch(`${API_URL}/tables/${id}/pay-all`, {
@@ -526,9 +558,9 @@ export default function SalonTablePage() {
                 total: Number(g.openSale?.total || 0),
             })).filter((g: any) => g.items.length > 0);
 
-            if (tableGuests.length > 0) {
+            if (tableGuests.length > 0 && !isMobilePhone()) {
                 setPrintSale({
-                    code: data.sale?.code || '',
+                    code: data.paid?.[0]?.sale?.code || data.sale?.code || '',
                     items: tableGuests.flatMap(g => g.items),
                     channel: `MESA ${table?.number}`,
                     kind: 'account',
@@ -543,6 +575,7 @@ export default function SalonTablePage() {
             setShowBill(false);
             setGuestId(null);
         } catch (e: any) {
+            if (opts?.throwOnError) throw e;
             alert(terminalPaymentKey ? terminalFailMessage(e) : e.message);
         } finally {
             setBusy(false);
@@ -961,19 +994,33 @@ export default function SalonTablePage() {
                 </div>
             )}
 
+            {kitchenToast && (
+                <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[130] bg-emerald-600 text-white px-5 py-3 rounded-2xl shadow-xl font-black uppercase italic text-xs tracking-wide">
+                    {kitchenToast}
+                </div>
+            )}
+
             {terminalCharge && (
                 <TerminalChargeModal
                     amount={terminalCharge.amount}
                     method={terminalCharge.method}
                     reference={`Mesa ${table?.number ?? ''}`.trim()}
-                    onClose={() => setTerminalCharge(null)}
-                    onPaid={(key) => {
+                    onClose={() => {
+                        setTerminalCharge(null);
+                        if (pendingLeaveRef.current) {
+                            pendingLeaveRef.current = false;
+                            router.push('/salon');
+                        }
+                    }}
+                    onPaid={async (key) => {
                         const charged = terminalCharge;
                         const tipPct = tipPercent;
                         setPaidTerminal({ guestId: charged.guestId, amount: charged.amount, key });
-                        setTerminalCharge(null);
-                        if (charged.guestId) void payGuest(charged.guestId, charged.method, key, tipPct);
-                        else void payAll(charged.method, key, tipPct);
+                        if (charged.guestId) {
+                            await payGuest(charged.guestId, charged.method, key, tipPct, { throwOnError: true, deferNavigate: true });
+                        } else {
+                            await payAll(charged.method, key, tipPct, { throwOnError: true });
+                        }
                     }}
                 />
             )}
