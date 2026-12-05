@@ -64,7 +64,6 @@ export default function POSPage() {
     const [paymentMethod, setPaymentMethod] = useState<PosPaymentMethod>('DEBIT');
     const [terminalCharge, setTerminalCharge] = useState<{ amount: number; draft: Record<string, unknown> } | null>(null);
     const [paidTerminal, setPaidTerminal] = useState<{ key: string; amount: number } | null>(null);
-    const [orderToast, setOrderToast] = useState<string | null>(null);
     const [cashReceived, setCashReceived] = useState<number>(0);
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [activeShift, setActiveShift] = useState<CashierShift | null>(null);
@@ -341,8 +340,6 @@ export default function POSPage() {
                     tipPercent: Number(saleRes.shippingData?.tip?.percent ?? 0),
                 });
             }
-            setOrderToast(`Pedido ${saleRes.code || ''} enviado a cocina`.trim());
-            setTimeout(() => setOrderToast(null), 3500);
             setCart([]);
             setTipPercent(0);
             setTipManual('');
@@ -1063,12 +1060,6 @@ export default function POSPage() {
                 />
             )}
 
-            {orderToast && (
-                <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[130] bg-emerald-600 text-white px-5 py-3 rounded-2xl shadow-xl font-black uppercase italic text-xs tracking-wide">
-                    {orderToast}
-                </div>
-            )}
-
             {terminalCharge !== null && isTerminalPayMethod(paymentMethod) && (
                 <TerminalChargeModal
                     amount={terminalCharge.amount}
@@ -1078,7 +1069,7 @@ export default function POSPage() {
                     onClose={() => setTerminalCharge(null)}
                     onPaid={async (key) => {
                         setPaidTerminal({ key, amount: terminalCharge.amount });
-                        await handleCheckout(key, { throwOnError: true });
+                        await handleCheckout(key);
                     }}
                 />
             )}

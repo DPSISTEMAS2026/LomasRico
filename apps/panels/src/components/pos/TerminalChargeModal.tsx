@@ -17,7 +17,7 @@ interface Props {
     onClose: () => void;
 }
 
-type Phase = 'sending' | 'waiting' | 'saving' | 'paid' | 'save_error' | 'failed' | 'timeout';
+type Phase = 'sending' | 'waiting' | 'paid' | 'failed' | 'timeout';
 
 const METHOD_LABEL: Record<TerminalCardMethod, string> = {
     DEBIT: 'Débito Mercado Pago',
@@ -28,6 +28,7 @@ export function TerminalChargeModal({ amount, method, reference, draft, onPaid, 
     const [phase, setPhase] = useState<Phase>('sending');
     const [status, setStatus] = useState('PENDING');
     const [error, setError] = useState('');
+    const [savingSale, setSavingSale] = useState(false);
     const [attempt, setAttempt] = useState(0);
     const charge = useRef<{ attempt: number; request: Promise<{ key: string }> } | null>(null);
     const onPaidRef = useRef(onPaid);
@@ -44,22 +45,17 @@ export function TerminalChargeModal({ amount, method, reference, draft, onPaid, 
         };
     }, []);
 
-    const finalizePaidSale = async (key: string, force = false) => {
-        if (submittedRef.current && !force) return;
+    const finalizePaidSale = async (key: string) => {
+        if (submittedRef.current) return;
         submittedRef.current = true;
         if (mountedRef.current) {
-            setError('');
-            setPhase('saving');
+            setPhase('paid');
+            setSavingSale(true);
         }
         try {
             await onPaidRef.current(key);
-            if (mountedRef.current) setPhase('paid');
-        } catch (e: any) {
-            submittedRef.current = false;
-            if (mountedRef.current) {
-                setError(e?.message || 'No se pudo registrar la venta en el sistema');
-                setPhase('save_error');
-            }
+        } finally {
+            if (mountedRef.current) setSavingSale(false);
         }
     };
 
@@ -111,6 +107,7 @@ export function TerminalChargeModal({ amount, method, reference, draft, onPaid, 
 
         setPhase('sending');
         setError('');
+        setSavingSale(false);
         charge.current.request
             .then(({ key }) => {
                 keyRef.current = key;
@@ -143,29 +140,25 @@ export function TerminalChargeModal({ amount, method, reference, draft, onPaid, 
         : status === 'PROCESSING'
             ? 'Procesando en la máquina…'
             : 'Esperando a la máquina…';
-    const headline = phase === 'paid' || phase === 'saving'
+    const headline = phase === 'paid'
         ? 'Pago confirmado'
-        : phase === 'save_error'
-            ? 'Pago aprobado · falta registrar'
-            : rejected
-                ? 'Pago rechazado'
-                : phase === 'failed'
-                    ? 'Cobro cancelado'
-                    : null;
+        : rejected
+            ? 'Pago rechazado'
+            : phase === 'failed'
+                ? 'Cobro cancelado'
+                : null;
 
     return (
         <div className="fixed inset-0 z-[120] bg-black/50 flex items-center justify-center p-4">
-            <div className={`rounded-3xl p-6 w-full max-w-sm space-y-5 text-center shadow-2xl ${phase === 'paid' || phase === 'saving' ? 'bg-emerald-50' : rejected || phase === 'save_error' ? 'bg-red-50' : 'bg-white'}`}>
+            <div className={`rounded-3xl p-6 w-full max-w-sm space-y-5 text-center shadow-2xl ${phase === 'paid' ? 'bg-emerald-50' : rejected ? 'bg-red-50' : 'bg-white'}`}>
                 <div className="flex justify-center">
                     {phase === 'paid'
                         ? <CheckCircle2 size={64} className="text-emerald-600" />
-                        : phase === 'saving'
-                            ? <Loader2 size={56} className="animate-spin text-emerald-600" />
-                            : rejected || phase === 'failed' || phase === 'save_error'
-                                ? <XCircle size={64} className="text-red-600" />
-                                : busy
-                                    ? <Loader2 size={48} className="animate-spin text-orange-500" />
-                                    : <CreditCard size={48} className="text-slate-900" />}
+                        : rejected || phase === 'failed'
+                            ? <XCircle size={64} className="text-red-600" />
+                            : busy
+                                ? <Loader2 size={48} className="animate-spin text-orange-500" />
+                                : <CreditCard size={48} className="text-slate-900" />}
                 </div>
                 <div>
                     <p className="text-[10px] font-black uppercase tracking-widest text-slate-900">
@@ -177,41 +170,19 @@ export function TerminalChargeModal({ amount, method, reference, draft, onPaid, 
                 <p className="text-sm font-bold text-slate-900">
                     {phase === 'sending' && 'Enviando el cobro a la máquina…'}
                     {phase === 'waiting' && waitingText}
-                    {phase === 'saving' && 'Registrando venta y enviando a cocina…'}
-                    {phase === 'paid' && 'Pedido registrado y enviado a cocina.'}
-                    {phase === 'save_error' && `La tarjeta ya fue cobrada, pero falló registrar el pedido: ${error}`}
+                    {phase === 'paid' && 'La máquina aprobó el cobro.'}
                     {phase === 'failed' && error}
                     {phase === 'timeout' && 'La máquina no respondió. Revisa la máquina antes de reintentar.'}
                 </p>
                 {phase === 'paid' ? (
                     <button
                         type="button"
+                        disabled={savingSale}
                         onClick={onClose}
-                        className="w-full py-4 rounded-2xl bg-emerald-600 text-white font-black uppercase italic text-sm"
+                        className="w-full py-4 rounded-2xl bg-emerald-600 text-white font-black uppercase italic text-sm disabled:opacity-60"
                     >
                         Continuar
                     </button>
-                ) : phase === 'saving' ? (
-                    <div className="py-3 text-xs font-black uppercase tracking-widest text-emerald-700">
-                        Enviando a cocina…
-                    </div>
-                ) : phase === 'save_error' ? (
-                    <div className="space-y-2">
-                        <button
-                            type="button"
-                            onClick={() => { if (keyRef.current) void finalizePaidSale(keyRef.current, true); }}
-                            className="w-full py-4 rounded-2xl bg-slate-900 text-white font-black uppercase italic text-sm"
-                        >
-                            Reintentar enviar a cocina
-                        </button>
-                        <button
-                            type="button"
-                            onClick={onClose}
-                            className="w-full py-2.5 rounded-2xl border-2 border-slate-900 text-slate-900 font-black uppercase italic text-xs"
-                        >
-                            Cerrar (no vuelve a cobrar)
-                        </button>
-                    </div>
                 ) : (
                     <div className="grid grid-cols-2 gap-3">
                         <button

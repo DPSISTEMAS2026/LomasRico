@@ -95,18 +95,36 @@ export class SalesService {
     }
 
     async create(createSaleDto: CreateSaleDto) {
-        // Anti doble-click: rechazar si el mismo pedido se envió hace menos de 10 segundos
-        const fingerprint = this.getSaleFingerprint(createSaleDto);
-        const now = Date.now();
-        const lastSeen = this.recentSaleFingerprints.get(fingerprint);
-        if (lastSeen && (now - lastSeen) < 10_000) {
-            throw new ConflictException('Pedido duplicado detectado. Espera unos segundos antes de intentar de nuevo.');
+        const rawTerminalKey = String((createSaleDto as any).terminalPaymentKey || '').trim();
+        const isPosTerminal = (createSaleDto as any).channel === 'POS' && !!rawTerminalKey;
+
+        // Idempotencia ANTES del filtro anti doble-click:
+        // Si el watcher del servidor (o un reintento del celular) ya creó la venta con esta misma clave de máquina,
+        // devolvemos esa misma venta sin lanzar "Pedido duplicado detectado".
+        if (isPosTerminal) {
+            const alreadyCreated = await this.prisma.sale.findFirst({
+                where: { shippingData: { path: ['terminalPayment', 'key'], equals: rawTerminalKey } },
+                include: { items: true },
+            });
+            if (alreadyCreated && Date.now() - new Date(alreadyCreated.createdAt).getTime() < 15 * 60_000) {
+                return alreadyCreated;
+            }
         }
-        this.recentSaleFingerprints.set(fingerprint, now);
-        // Limpiar fingerprints viejos cada 100 ventas
-        if (this.recentSaleFingerprints.size > 100) {
-            for (const [fp, ts] of this.recentSaleFingerprints.entries()) {
-                if (now - ts > 30_000) this.recentSaleFingerprints.delete(fp);
+
+        // Anti doble-click (solo cuando NO trae terminalPaymentKey; con clave de máquina ya hay lock + unicidad por clave)
+        if (!isPosTerminal) {
+            const fingerprint = this.getSaleFingerprint(createSaleDto);
+            const now = Date.now();
+            const lastSeen = this.recentSaleFingerprints.get(fingerprint);
+            if (lastSeen && (now - lastSeen) < 10_000) {
+                throw new ConflictException('Pedido duplicado detectado. Espera unos segundos antes de intentar de nuevo.');
+            }
+            this.recentSaleFingerprints.set(fingerprint, now);
+            // Limpiar fingerprints viejos cada 100 ventas
+            if (this.recentSaleFingerprints.size > 100) {
+                for (const [fp, ts] of this.recentSaleFingerprints.entries()) {
+                    if (now - ts > 30_000) this.recentSaleFingerprints.delete(fp);
+                }
             }
         }
 
@@ -418,21 +436,25 @@ export class SalesService {
         const needsTerminal = channel === 'POS'
             && cardTerminalEnabled()
             && (paymentMethod === 'DEBIT' || paymentMethod === 'CREDIT');
-        const rawTerminalKey = String((createSaleDto as any).terminalPaymentKey || '').trim();
-        if (needsTerminal && rawTerminalKey) {
-            // Idempotencia: si el watcher del servidor (o un reintento del celular) ya creó la venta recién,
-            // devolvemos esa misma venta sin duplicar ni lanzar error.
-            const alreadyCreated = await this.prisma.sale.findFirst({
-                where: { shippingData: { path: ['terminalPayment', 'key'], equals: rawTerminalKey } },
-                include: { items: true },
-            });
-            if (alreadyCreated && Date.now() - new Date(alreadyCreated.createdAt).getTime() < 15 * 60_000) {
-                return alreadyCreated;
+        let terminalPayment: { provider: string; key: string; amount: number; method?: any } | null = null;
+        if (needsTerminal) {
+            try {
+                terminalPayment = await this.terminal.assertPaid(rawTerminalKey || undefined, totalAmount + tipAmount);
+            } catch (err) {
+                // Si el watcher del servidor confirmó el commit justo entre la línea 104 y assertPaid,
+                // devolvemos esa misma venta recién creada en vez de lanzar "Ese cobro ya se registró".
+                if (rawTerminalKey) {
+                    const racedSale = await this.prisma.sale.findFirst({
+                        where: { shippingData: { path: ['terminalPayment', 'key'], equals: rawTerminalKey } },
+                        include: { items: true },
+                    });
+                    if (racedSale && Date.now() - new Date(racedSale.createdAt).getTime() < 15 * 60_000) {
+                        return racedSale;
+                    }
+                }
+                throw err;
             }
         }
-        const terminalPayment = needsTerminal
-            ? await this.terminal.assertPaid(rawTerminalKey || undefined, totalAmount + tipAmount)
-            : null;
         const savedMethod = terminalPayment?.method || paymentMethod;
         const promoMeta = appliedPromo
             ? {
@@ -466,7 +488,7 @@ export class SalesService {
                     where: { shippingData: { path: ['terminalPayment', 'key'], equals: terminalPayment.key } },
                     include: { items: true },
                 });
-                if (concurrentSale) return concurrentSale;
+                if (concurrentSale) return { sale: concurrentSale, isPending: true };
             }
             let finalShiftId = shiftId;
             const operator = (createSaleDto as any).operator as { id: string; role: string } | undefined;

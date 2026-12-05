@@ -64,7 +64,6 @@ export default function SalonTablePage() {
     const [paidTerminal, setPaidTerminal] = useState<{ guestId?: string; amount: number; key: string } | null>(null);
     const nameRef = useRef<HTMLInputElement>(null);
     const pendingLeaveRef = useRef(false);
-    const [kitchenToast, setKitchenToast] = useState<string | null>(null);
     const [printSale, setPrintSale] = useState<{
         code: string;
         items: CartItem[];
@@ -336,7 +335,7 @@ export default function SalonTablePage() {
             // Solo imprimir localmente como respaldo en PC si Cocina no está abierta en este navegador.
             let kitchenAliveHere = false;
             try {
-                kitchenAliveHere = Date.now() - Number(localStorage.getItem('lr_kitchen_printer_alive') || 0) < 15_000;
+                kitchenAliveHere = Date.now() - Number(localStorage.getItem('lr_kitchen_printer_alive') || 0) < 75_000;
             } catch { /* ignore */ }
             if (!isMobilePhone() && !kitchenAliveHere) {
                 setPrintSale({
@@ -347,8 +346,6 @@ export default function SalonTablePage() {
                 });
             }
             setTable(data.table);
-            setKitchenToast(`Comanda enviada a cocina (${data.sale?.code || `Mesa ${table?.number}`})`);
-            setTimeout(() => setKitchenToast(null), 3500);
         } catch (e: any) {
             alert(e.message);
         } finally {
@@ -994,12 +991,6 @@ export default function SalonTablePage() {
                 </div>
             )}
 
-            {kitchenToast && (
-                <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[130] bg-emerald-600 text-white px-5 py-3 rounded-2xl shadow-xl font-black uppercase italic text-xs tracking-wide">
-                    {kitchenToast}
-                </div>
-            )}
-
             {terminalCharge && (
                 <TerminalChargeModal
                     amount={terminalCharge.amount}
@@ -1017,9 +1008,9 @@ export default function SalonTablePage() {
                         const tipPct = tipPercent;
                         setPaidTerminal({ guestId: charged.guestId, amount: charged.amount, key });
                         if (charged.guestId) {
-                            await payGuest(charged.guestId, charged.method, key, tipPct, { throwOnError: true, deferNavigate: true });
+                            await payGuest(charged.guestId, charged.method, key, tipPct, { deferNavigate: true });
                         } else {
-                            await payAll(charged.method, key, tipPct, { throwOnError: true });
+                            await payAll(charged.method, key, tipPct);
                         }
                     }}
                 />

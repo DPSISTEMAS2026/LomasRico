@@ -361,11 +361,16 @@ export default function KitchenPage() {
         const full = setInterval(() => { loadTickets(); }, 60_000);
         const onVisible = () => { if (!document.hidden) loadIfChanged(); };
         document.addEventListener('visibilitychange', onVisible);
+        const clearPrinterAlive = () => {
+            try { localStorage.removeItem('lr_kitchen_printer_alive'); } catch { /* ignore */ }
+        };
+        window.addEventListener('beforeunload', clearPrinterAlive);
         return () => {
             clearInterval(check);
             clearInterval(full);
             document.removeEventListener('visibilitychange', onVisible);
-            try { localStorage.removeItem('lr_kitchen_printer_alive'); } catch { /* ignore */ }
+            window.removeEventListener('beforeunload', clearPrinterAlive);
+            clearPrinterAlive();
         };
     }, [loadIfChanged, loadTickets, ensureAudio]);
 

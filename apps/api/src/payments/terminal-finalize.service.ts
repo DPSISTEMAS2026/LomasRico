@@ -5,6 +5,7 @@ import { SalesService } from '../sales/sales.service';
 import { TuuTerminalService } from './tuu-terminal.service';
 
 const WATCH_INTERVAL_MS = 4_000;
+const COMPLETED_GRACE_MS = 8_000; // Da margen al navegador abierto para registrar primero sin carrera
 const MAX_WATCH_ATTEMPTS = 45; // ~3 minutos
 
 export interface PosTerminalDraft {
@@ -64,6 +65,7 @@ export class TerminalFinalizeService implements OnModuleDestroy {
         if (!key || !Array.isArray(draft?.items) || draft.items.length === 0) return;
         this.stop(key);
         let attempts = 0;
+        let completedSeenAt: number | null = null;
 
         const tick = async () => {
             this.timers.delete(key);
@@ -78,6 +80,11 @@ export class TerminalFinalizeService implements OnModuleDestroy {
 
                 const st = await this.terminal.status(key);
                 if (st.status === 'COMPLETED') {
+                    if (completedSeenAt === null) {
+                        completedSeenAt = Date.now();
+                        this.timers.set(key, setTimeout(() => void tick(), COMPLETED_GRACE_MS));
+                        return;
+                    }
                     await this.finalizePosDraft(key, draft, operator);
                     return;
                 }
