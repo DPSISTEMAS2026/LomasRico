@@ -139,6 +139,12 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
     const [scheduleEnabled, setScheduleEnabled] = useState(false);
     const [scheduleDate, setScheduleDate] = useState('');
     const [scheduleTime, setScheduleTime] = useState('');
+    const [step, setStep] = useState<1 | 2 | 3>(1);
+    const [stepDir, setStepDir] = useState<'forward' | 'back'>('forward');
+    const goStep = (next: 1 | 2 | 3) => {
+        setStepDir(next >= step ? 'forward' : 'back');
+        setStep(next);
+    };
     const [savedAddresses, setSavedAddresses] = useState<any[]>([]);
     const [selectedAddressId, setSelectedAddressId] = useState<string | null>(null);
     const [showNewAddressInput, setShowNewAddressInput] = useState(false);
@@ -212,10 +218,18 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
                     setShippingQuote(null);
                     setShippingHint('');
                 }
+                if (!s.open && s.ordersEnabled) {
+                    enableScheduling(s.days);
+                }
                 if (isClosed) setShowClosedPopup(true);
             });
         }
-        if (!isOpen) setShowClosedPopup(false);
+        if (!isOpen) {
+            setShowClosedPopup(false);
+            setStep(1);
+            setErrorMsg('');
+            setPreferenceId(null);
+        }
     }, [isOpen, dineIn]);
 
     useEffect(() => {
@@ -504,6 +518,35 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [total, isOpen]);
 
+    const validateDeliveryStep = (): string | null => {
+        if (closedByOwner) return 'Por ahora los pedidos web están pausados.';
+        if (closedByHours && !scheduleEnabled) return 'Estamos fuera de horario. Activa "Programar pedido" para elegir fecha y hora.';
+        if (deliveryType === 'delivery' && !address) return 'Ingresa una dirección válida desde las sugerencias.';
+        if (deliveryType === 'delivery' && status !== 'ready') return shippingHint || 'Confirma tu dirección de despacho para continuar.';
+        if (deliveryType === 'delivery' && propertyType === 'APARTMENT' && !apartment.trim()) return 'Ingresa el número de departamento.';
+        if (scheduleEnabled && (!scheduledIso || !scheduleSlotsInfo.slots.includes(scheduleTime))) return 'Elige una fecha y hora válida para programar tu pedido.';
+        return null;
+    };
+
+    const goNextFromDelivery = () => {
+        if (closedByOwner) {
+            setShowClosedPopup(true);
+            return;
+        }
+        if (closedByHours && !scheduleEnabled) {
+            enableScheduling();
+            setErrorMsg('');
+            return;
+        }
+        const err = validateDeliveryStep();
+        if (err) {
+            setErrorMsg(err);
+            return;
+        }
+        setErrorMsg('');
+        goStep(3);
+    };
+
     // Create preference and show Wallet Brick
     const handlePreparePayment = async () => {
         if (effectiveClosed) {
@@ -599,19 +642,62 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
 
     const mine = tableBill?.guests?.find((g: any) => g.id === tableSession?.id);
     const isFirstPlate = dineIn && !(mine?.items?.length);
+    const aptChip = apartment.trim()
+        ? (/^(depto|dpto|dept|of\.?|oficina|piso|torre)\b/i.test(apartment.trim()) ? apartment.trim() : `Depto ${apartment.trim()}`)
+        : '';
 
     return (
         <>
-        <div className="fixed inset-0 bg-black/80 z-[100] flex items-center justify-center p-2 md:p-4 backdrop-blur-sm overflow-hidden">
-            <div className="bg-[#f8f9fa] rounded-[2rem] w-full max-w-5xl h-[95vh] md:h-[85vh] flex flex-col md:flex-row shadow-2xl overflow-y-auto md:overflow-hidden relative animate-in fade-in zoom-in-95 duration-300">
+        <div className="fixed inset-0 bg-black/75 z-[100] flex items-end sm:items-center justify-center p-0 sm:p-4 backdrop-blur-sm overflow-hidden ui-backdrop">
+            <div className="bg-[#f8f9fa] rounded-t-[2rem] sm:rounded-[2rem] w-full max-w-5xl h-[92dvh] sm:h-[85vh] flex flex-col md:flex-row shadow-2xl overflow-hidden relative ui-sheet">
                 {/* Close Button */}
-                <button onClick={onClose} className="absolute top-4 right-4 z-50 bg-white/50 hover:bg-white p-2 rounded-full backdrop-blur-sm transition-all shadow-sm">
-                    <X size={20} className="text-slate-900" />
+                <button
+                    type="button"
+                    onClick={onClose}
+                    className="absolute top-3.5 right-3.5 z-50 bg-white/80 hover:bg-white p-2 rounded-full backdrop-blur-sm transition-all shadow-sm border border-slate-100"
+                    aria-label="Cerrar"
+                >
+                    <X size={18} className="text-slate-900" />
                 </button>
 
-                {/* LEFT COLUMN: Order Details & Upsell (Scrollable on desktop, full height on mobile) */}
-                <div className="flex-none md:flex-1 flex flex-col overflow-visible md:overflow-hidden bg-white md:border-r border-slate-100">
-                    <div className="p-6 md:p-8 pb-2 md:pb-4">
+                {/* MOBILE STEP BAR (solo en web, oculto en mesa QR y en desktop) */}
+                {!dineIn && (
+                    <div className="md:hidden shrink-0 bg-white border-b border-slate-100 px-5 pt-4 pb-3 space-y-3">
+                        <h2 className="text-2xl font-[900] italic tracking-tighter uppercase text-slate-900 flex items-center gap-2.5 pr-10">
+                            <ShoppingBag className="text-[#f2642e]" strokeWidth={2.5} size={22} />
+                            Tu Pedido
+                        </h2>
+                        <div className="grid grid-cols-3 gap-1.5 bg-slate-100 p-1 rounded-xl">
+                            {([
+                                { n: 1 as const, label: '1. Pedido' },
+                                { n: 2 as const, label: '2. Entrega' },
+                                { n: 3 as const, label: '3. Pago' },
+                            ]).map((s) => {
+                                const active = step === s.n;
+                                const canJump = s.n === 1 || (s.n === 2 && items.length > 0) || (s.n === 3 && items.length > 0 && !validateDeliveryStep());
+                                return (
+                                    <button
+                                        key={s.n}
+                                        type="button"
+                                        disabled={!canJump}
+                                        onClick={() => { setErrorMsg(''); goStep(s.n); }}
+                                        className={`py-2 rounded-lg text-[10px] font-black uppercase tracking-wider transition-all active:scale-[0.97] ${active
+                                            ? 'bg-slate-900 text-white shadow-sm'
+                                            : canJump
+                                                ? 'text-slate-800 hover:bg-white/60'
+                                                : 'text-slate-400 cursor-not-allowed'}`}
+                                    >
+                                        {s.label}
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    </div>
+                )}
+
+                {/* LEFT COLUMN: Order Details (Desktop siempre visible · Móvil solo en Paso 1 o en dineIn) */}
+                <div className={`${!dineIn && step !== 1 ? 'hidden md:flex' : 'flex'} flex-1 min-h-0 flex-col overflow-hidden bg-white md:border-r border-slate-100`}>
+                    <div className={`${dineIn ? 'block' : 'hidden md:block'} p-6 md:p-8 pb-2 md:pb-4 shrink-0`}>
                         <h2 className="text-3xl font-[900] italic tracking-tighter uppercase text-slate-900 flex items-center gap-3">
                             <ShoppingBag className="text-[#f2642e]" strokeWidth={2.5} size={28} />
                             {dineIn ? `Mesa ${tableSession?.tableNumber}` : 'Tu Pedido'}
@@ -624,11 +710,14 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
                     </div>
 
                     {/* Cart Items List */}
-                    <div className="flex-none md:flex-1 overflow-visible md:overflow-y-auto px-6 md:px-8 py-2 space-y-4">
+                    <div
+                        key={!dineIn && step === 1 ? `step1-${stepDir}` : 'cart-desktop'}
+                        className={`flex-1 min-h-0 overflow-y-auto px-5 md:px-8 py-3 space-y-3 ${!dineIn && step === 1 ? (stepDir === 'back' ? 'ui-step-back' : 'ui-step-forward') : ''}`}
+                    >
                         {items.length === 0 ? (
-                            <div className="h-full flex flex-col items-center justify-center text-slate-900 gap-4">
-                                <ShoppingBag size={48} />
-                                <p className="font-black uppercase tracking-widest text-xs">Carrito Vacío</p>
+                            <div className="h-full flex flex-col items-center justify-center text-slate-900 gap-3 py-10">
+                                <ShoppingBag size={44} className="text-slate-300" />
+                                <p className="font-black uppercase tracking-widest text-xs text-slate-600">Carrito Vacío</p>
                             </div>
                         ) : (
                             items.map((item) => (
@@ -744,13 +833,37 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
                             ))
                         )}
                     </div>
+                    {/* Mobile Step 1 Footer */}
+                    {!dineIn && (
+                        <div className="md:hidden shrink-0 border-t border-slate-200 bg-white px-5 py-3.5 flex items-center justify-between gap-3">
+                            <div>
+                                <p className="text-[9px] font-black uppercase tracking-widest text-slate-500">Subtotal</p>
+                                <p className="text-2xl font-[900] text-[#f2642e] leading-none">${total.toLocaleString('es-CL')}</p>
+                            </div>
+                            <button
+                                type="button"
+                                disabled={items.length === 0}
+                                onClick={() => {
+                                    if (closedByOwner) { setShowClosedPopup(true); return; }
+                                    setErrorMsg('');
+                                    goStep(2);
+                                }}
+                                className={`px-6 py-3.5 rounded-2xl font-black text-xs uppercase tracking-widest flex items-center gap-2 transition-all active:scale-[0.98] ${items.length > 0
+                                    ? 'bg-slate-900 text-white hover:bg-[#f2642e] shadow-lg'
+                                    : 'bg-slate-200 text-slate-400 cursor-not-allowed'}`}
+                            >
+                                <span className="italic">Continuar</span>
+                                <ArrowRight size={15} strokeWidth={3} />
+                            </button>
+                        </div>
+                    )}
                 </div>
 
-                {/* RIGHT COLUMN: Actions & Summary */}
-                <div className="w-full md:w-[400px] bg-slate-100 p-6 md:p-8 pb-10 flex flex-col gap-6 flex-none relative overflow-y-auto">
+                {/* RIGHT COLUMN: Actions & Summary (Desktop 2 pasos Entrega -> Pago · Móvil Pasos 2 y 3) */}
+                <div className={`${!dineIn && step === 1 ? 'hidden md:flex' : 'flex'} w-full md:w-[420px] bg-slate-100 flex-1 md:flex-none min-h-0 flex-col relative overflow-hidden`}>
 
                     {dineIn ? (
-                        <div className="space-y-4">
+                        <div className="flex-1 overflow-y-auto p-5 md:p-8 space-y-4">
                             <p className="text-[10px] font-black uppercase tracking-widest text-slate-900">Estás en la mesa</p>
                             <div className="bg-white p-4 rounded-2xl border border-orange-100">
                                 <p className="text-xs font-black uppercase text-orange-500">Mesa {tableSession?.tableNumber}</p>
@@ -811,21 +924,52 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
                         </div>
                     ) : (
                     <>
+                    {/* Desktop 2-step switcher (Entrega / Pago) */}
+                    <div className="hidden md:grid grid-cols-2 gap-1.5 bg-white border-b border-slate-200/80 px-6 py-4 pr-14 shrink-0">
+                        <button
+                            type="button"
+                            onClick={() => { setErrorMsg(''); goStep(2); }}
+                            className={`py-2 rounded-xl text-[11px] font-black uppercase tracking-wider transition-all active:scale-[0.98] ${step !== 3
+                                ? 'bg-slate-900 text-white shadow-sm'
+                                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}`}
+                        >
+                            1. Entrega
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => goNextFromDelivery()}
+                            className={`py-2 rounded-xl text-[11px] font-black uppercase tracking-wider transition-all active:scale-[0.98] ${step === 3
+                                ? 'bg-slate-900 text-white shadow-sm'
+                                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}`}
+                        >
+                            2. Datos y Pago
+                        </button>
+                    </div>
+
+                    {/* Step Content Area */}
+                    <div className="flex-1 min-h-0 overflow-y-auto p-5 md:p-6">
+                    <div
+                        key={`right-step-${step === 3 ? 3 : 2}`}
+                        className={`space-y-4 ${stepDir === 'back' ? 'ui-step-back' : 'ui-step-forward'}`}
+                    >
+                    {step !== 3 ? (
+                    <>
                     {/* Delivery Type Selector */}
-                    <div className="space-y-4">
+                    <div className="space-y-2.5">
                         <p className="text-[10px] font-black uppercase tracking-widest text-slate-900">¿Cómo lo recibes?</p>
                         {store?.deliveryEnabled === false && (
-                            <div className="bg-amber-50 border border-amber-100 rounded-2xl p-4">
-                                <p className="text-sm font-bold text-slate-900 leading-snug">{WEB_DELIVERY_PAUSED_MESSAGE}</p>
+                            <div className="bg-amber-50 border border-amber-100 rounded-2xl p-3">
+                                <p className="text-xs font-bold text-slate-900 leading-snug">{WEB_DELIVERY_PAUSED_MESSAGE}</p>
                             </div>
                         )}
                         <div className={`grid gap-2 ${store?.deliveryEnabled === false ? 'grid-cols-1' : 'grid-cols-2'}`}>
                             {store?.deliveryEnabled !== false && (
                             <button
+                                type="button"
                                 onClick={() => handleDeliveryTypeChange('delivery')}
-                                className={`p-3 rounded-2xl border-2 flex items-center gap-2 transition-all ${deliveryType === 'delivery'
-                                    ? 'border-slate-900 bg-white shadow-md'
-                                    : 'border-slate-200 bg-transparent opacity-60 hover:opacity-100'
+                                className={`p-3 rounded-2xl border-2 flex items-center justify-center gap-2 transition-all ${deliveryType === 'delivery'
+                                    ? 'border-slate-900 bg-white shadow-sm'
+                                    : 'border-slate-200 bg-white/50 opacity-60 hover:opacity-100'
                                     }`}
                             >
                                 <Truck size={16} className={deliveryType === 'delivery' ? 'text-[#f2642e]' : 'text-slate-900'} />
@@ -833,10 +977,11 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
                             </button>
                             )}
                             <button
+                                type="button"
                                 onClick={() => handleDeliveryTypeChange('pickup')}
-                                className={`p-3 rounded-2xl border-2 flex items-center gap-2 transition-all ${deliveryType === 'pickup'
-                                    ? 'border-slate-900 bg-white shadow-md'
-                                    : 'border-slate-200 bg-transparent opacity-60 hover:opacity-100'
+                                className={`p-3 rounded-2xl border-2 flex items-center justify-center gap-2 transition-all ${deliveryType === 'pickup'
+                                    ? 'border-slate-900 bg-white shadow-sm'
+                                    : 'border-slate-200 bg-white/50 opacity-60 hover:opacity-100'
                                     }`}
                             >
                                 <Store size={16} className={deliveryType === 'pickup' ? 'text-[#f2642e]' : 'text-slate-900'} />
@@ -846,40 +991,35 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
                     </div>
 
                     {/* Shipping Section — solo visible en Delivery */}
-                    {deliveryType === 'delivery' && <div className="space-y-4">
-                        <div className="flex items-center gap-2 text-slate-900">
-                            <MapPin size={16} />
-                            <span className="text-[10px] font-black uppercase tracking-widest">Dirección de Entrega</span>
+                    {deliveryType === 'delivery' && <div className="space-y-3">
+                        <div className="flex items-center justify-between gap-2 text-slate-900">
+                            <span className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-widest">
+                                <MapPin size={14} /> Dirección
+                            </span>
+                            {!isLoggedIn && (
+                                <button
+                                    type="button"
+                                    onClick={() => (window as any).openAuthModal?.()}
+                                    className="text-[10px] font-black uppercase tracking-wider text-[#f2642e] hover:underline flex items-center gap-1"
+                                >
+                                    <LogIn size={12} /> Ingresar
+                                </button>
+                            )}
                         </div>
 
                         {/* Input Area */}
                         {!isLoggedIn ? (
-                            <div className="bg-slate-50 border-2 border-dashed border-slate-200 p-6 rounded-3xl text-center space-y-4">
-                                <div className="w-12 h-12 bg-white rounded-full flex items-center justify-center mx-auto shadow-sm">
-                                    <LogIn size={20} className="text-slate-900" />
-                                </div>
-                                <div className="space-y-1">
-                                    <p className="font-black text-[10px] uppercase tracking-widest text-slate-900">¿Eres cliente?</p>
-                                    <p className="text-[10px] font-bold text-slate-900">Inicia sesión para usar tus direcciones guardadas y acumular puntos.</p>
-                                </div>
-                                <button
-                                    onClick={() => (window as any).openAuthModal?.()}
-                                    className="bg-white px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-widest text-slate-900 border border-slate-200 hover:border-slate-900 transition-all"
-                                >
-                                    Ingresar / Registro
-                                </button>
-                                <div className="pt-4 border-t border-slate-100 mt-2">
-                                    <AddressAutocomplete
-                                        onSelect={handleAddressSelect}
-                                        placeholder="O ingresa dirección manual..."
-                                        defaultValue={address}
-                                    />
-                                </div>
+                            <div className="bg-white p-3.5 rounded-2xl border border-slate-200">
+                                <AddressAutocomplete
+                                    onSelect={handleAddressSelect}
+                                    placeholder="Ingresa calle y número..."
+                                    defaultValue={address}
+                                />
                             </div>
                         ) : (
                             <div className="space-y-3">
                                 {savedAddresses.length > 0 && !showNewAddressInput && (
-                                    <div className="space-y-2 animate-in fade-in slide-in-from-top-2">
+                                    <div className="space-y-2 ui-step-forward">
                                         {savedAddresses.map(addr => (
                                             <div
                                                 key={addr.id}
@@ -921,7 +1061,7 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
                                 )}
 
                                 {(showNewAddressInput || savedAddresses.length === 0) && (
-                                    <div className="bg-white p-5 rounded-3xl border-2 border-slate-900 shadow-xl space-y-4 animate-in zoom-in-95 duration-300">
+                                    <div className="bg-white p-5 rounded-3xl border-2 border-slate-900 shadow-xl space-y-4 ui-pop">
                                         <div className="relative">
                                             <AddressAutocomplete
                                                 onSelect={handleAddressSelect}
@@ -1002,21 +1142,26 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
                                     Departamento
                                 </button>
                             </div>
-                            {propertyType === 'APARTMENT' && (
-                                <input
-                                    value={apartment}
-                                    onChange={(e) => setApartment(e.target.value)}
-                                    placeholder="Nº de departamento / piso / torre *"
-                                    maxLength={60}
-                                    className="w-full bg-slate-50 rounded-xl px-4 py-3 text-sm font-bold text-slate-900 outline-none border border-orange-200 focus:ring-2 focus:ring-[#f2642e]"
-                                />
-                            )}
+                            <div className="ui-expand" data-open={propertyType === 'APARTMENT'}>
+                                <div>
+                                    <div className="pt-0.5">
+                                        <input
+                                            value={apartment}
+                                            onChange={(e) => setApartment(e.target.value)}
+                                            placeholder="Nº de departamento / piso / torre *"
+                                            maxLength={60}
+                                            tabIndex={propertyType === 'APARTMENT' ? 0 : -1}
+                                            className="w-full bg-slate-50 rounded-xl px-4 py-3 text-base sm:text-sm font-bold text-slate-900 outline-none border border-orange-200 focus:ring-2 focus:ring-[#f2642e]"
+                                        />
+                                    </div>
+                                </div>
+                            </div>
                             <input
                                 value={deliveryInstructions}
                                 onChange={(e) => setDeliveryInstructions(e.target.value)}
                                 placeholder="Indicaciones (opcional, ej: conserjería)"
                                 maxLength={140}
-                                className="w-full bg-slate-50 rounded-xl px-4 py-2.5 text-xs font-bold text-slate-900 outline-none focus:ring-2 focus:ring-[#f2642e]"
+                                className="w-full bg-slate-50 rounded-xl px-4 py-2.5 text-base sm:text-xs font-bold text-slate-900 outline-none focus:ring-2 focus:ring-[#f2642e]"
                             />
                         </div>
                     </div>}
@@ -1024,28 +1169,41 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
                     {/* Programar pedido */}
                     {!closedByOwner && (
                         <div className="bg-white p-4 rounded-2xl border border-slate-200 space-y-3">
-                            <label className="flex items-center justify-between gap-3 cursor-pointer select-none">
-                                <div className="flex items-center gap-2.5 min-w-0">
-                                    <Clock size={16} className="text-[#f2642e] shrink-0" />
-                                    <span className="font-black text-xs uppercase text-slate-900 tracking-wide">Programar pedido</span>
+                            {closedByHours ? (
+                                <div className="flex items-center justify-between gap-2">
+                                    <div className="flex items-center gap-2.5 min-w-0">
+                                        <Clock size={16} className="text-[#f2642e] shrink-0" />
+                                        <span className="font-black text-xs uppercase text-slate-900 tracking-wide">Programar pedido</span>
+                                    </div>
+                                    <span className="text-[9px] font-black uppercase tracking-wider px-2.5 py-1 rounded-full bg-orange-50 text-[#f2642e] border border-orange-200 shrink-0">
+                                        Fuera de horario
+                                    </span>
                                 </div>
-                                <input
-                                    type="checkbox"
-                                    checked={scheduleEnabled}
-                                    onChange={(e) => {
-                                        if (e.target.checked) enableScheduling();
-                                        else {
-                                            setScheduleEnabled(false);
-                                            setScheduleDate('');
-                                            setScheduleTime('');
-                                        }
-                                    }}
-                                    className="w-5 h-5 accent-[#f2642e] shrink-0"
-                                />
-                            </label>
-                            {scheduleEnabled && (
+                            ) : (
+                                <label className="flex items-center justify-between gap-3 cursor-pointer select-none">
+                                    <div className="flex items-center gap-2.5 min-w-0">
+                                        <Clock size={16} className="text-[#f2642e] shrink-0" />
+                                        <span className="font-black text-xs uppercase text-slate-900 tracking-wide">Programar pedido</span>
+                                    </div>
+                                    <input
+                                        type="checkbox"
+                                        checked={scheduleEnabled}
+                                        onChange={(e) => {
+                                            if (e.target.checked) enableScheduling();
+                                            else {
+                                                setScheduleEnabled(false);
+                                                setScheduleDate('');
+                                                setScheduleTime('');
+                                            }
+                                        }}
+                                        className="w-5 h-5 accent-[#f2642e] shrink-0"
+                                    />
+                                </label>
+                            )}
+                            <div className="ui-expand" data-open={closedByHours || scheduleEnabled}>
+                                <div>
                                 <div className="space-y-2.5 pt-2.5 border-t border-slate-100">
-                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                    <div className="grid grid-cols-[1.35fr_1fr] sm:grid-cols-2 gap-2.5">
                                         <div className="min-w-0">
                                             <label className="block text-[10px] font-black uppercase tracking-wider text-slate-700 mb-1">Fecha</label>
                                             <input
@@ -1059,7 +1217,7 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
                                                     const info = buildScheduleSlotsForDate(nextDate, store?.days);
                                                     setScheduleTime(info.slots[0] || '');
                                                 }}
-                                                className="w-full min-w-0 bg-slate-50 rounded-xl px-3.5 py-3 text-sm font-bold text-slate-900 outline-none border border-slate-200 focus:border-[#f2642e]"
+                                                className="w-full max-w-full min-w-0 appearance-none bg-slate-50 rounded-xl px-3 py-2.5 text-base sm:text-sm font-bold text-slate-900 outline-none border border-slate-200 focus:border-[#f2642e]"
                                             />
                                         </div>
                                         <div className="min-w-0">
@@ -1068,7 +1226,7 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
                                                 value={scheduleTime}
                                                 onChange={(e) => setScheduleTime(e.target.value)}
                                                 disabled={scheduleSlotsInfo.closedDay || scheduleSlotsInfo.slots.length === 0}
-                                                className="w-full min-w-0 bg-slate-50 rounded-xl px-3.5 py-3 text-sm font-bold text-slate-900 outline-none border border-slate-200 focus:border-[#f2642e] disabled:opacity-50"
+                                                className="w-full max-w-full min-w-0 bg-slate-50 rounded-xl px-3 py-2.5 text-base sm:text-sm font-bold text-slate-900 outline-none border border-slate-200 focus:border-[#f2642e] disabled:opacity-50"
                                             >
                                                 {scheduleSlotsInfo.slots.length === 0 ? (
                                                     <option value="">Sin horas disponibles</option>
@@ -1091,26 +1249,57 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
                                         </p>
                                     )}
                                 </div>
-                            )}
+                                </div>
+                            </div>
                         </div>
                     )}
 
                     {/* Pickup info */}
                     {deliveryType === 'pickup' && (
-                        <div className="bg-white p-4 rounded-2xl border border-green-100 flex items-start gap-3 shadow-sm">
-                            <Store size={18} className="text-green-600 shrink-0 mt-0.5" />
+                        <div className="bg-white p-3.5 rounded-2xl border border-green-100 flex items-start gap-2.5 shadow-sm">
+                            <Store size={16} className="text-green-600 shrink-0 mt-0.5" />
                             <div>
                                 <p className="font-black text-xs uppercase text-green-700">Retiro en Tienda</p>
-                                <p className="text-xs font-medium text-slate-900 mt-0.5">Pagas online y retiras cuando quieras. Te avisamos cuando está listo.</p>
+                                <p className="text-xs font-medium text-slate-700 mt-0.5">{LOCATION.address}</p>
                             </div>
                         </div>
                     )}
 
+                    {errorMsg && (
+                        <div className="bg-red-50 border border-red-200 p-3 rounded-xl text-xs font-bold text-red-600">
+                            {errorMsg}
+                        </div>
+                    )}
+                    </>
+                    ) : (
+                    <>
+                    {/* Resumen compacto de Entrega (con botón Editar) */}
+                    <div className="bg-white px-4 py-3 rounded-2xl border border-slate-200 flex items-center justify-between gap-3">
+                        <div className="min-w-0 text-xs">
+                            <p className="font-black uppercase text-slate-900 truncate">
+                                {deliveryType === 'delivery' ? 'Delivery' : 'Retiro en local'}
+                                {scheduleEnabled && scheduleDate && scheduleTime ? ` · Prog ${scheduleDate.slice(8, 10)}/${scheduleDate.slice(5, 7)} ${scheduleTime}` : ''}
+                            </p>
+                            {deliveryType === 'delivery' && address && (
+                                <p className="text-[11px] font-medium text-slate-600 truncate">
+                                    {address}{aptChip ? ` · ${aptChip}` : ''}
+                                </p>
+                            )}
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => { setErrorMsg(''); goStep(2); }}
+                            className="text-[10px] font-black uppercase tracking-wider text-[#f2642e] shrink-0"
+                        >
+                            Cambiar
+                        </button>
+                    </div>
+
                     <div className="bg-white p-4 rounded-2xl border border-slate-200 space-y-2">
                         <p className="font-black text-xs uppercase text-slate-900">Tus datos</p>
-                        <input value={contact.name} onChange={e => setContact(c => ({ ...c, name: e.target.value }))} placeholder="Nombre" autoComplete="name" className="w-full bg-slate-50 rounded-xl px-4 py-3 text-sm font-bold text-slate-900 outline-none focus:ring-2 focus:ring-[#f2642e]" />
-                        <input value={contact.phone} onChange={e => setContact(c => ({ ...c, phone: e.target.value }))} placeholder="Teléfono" type="tel" autoComplete="tel" className="w-full bg-slate-50 rounded-xl px-4 py-3 text-sm font-bold text-slate-900 outline-none focus:ring-2 focus:ring-[#f2642e]" />
-                        <input value={contact.email} onChange={e => setContact(c => ({ ...c, email: e.target.value }))} placeholder="Correo" type="email" autoComplete="email" className="w-full bg-slate-50 rounded-xl px-4 py-3 text-sm font-bold text-slate-900 outline-none focus:ring-2 focus:ring-[#f2642e]" />
+                        <input value={contact.name} onChange={e => setContact(c => ({ ...c, name: e.target.value }))} placeholder="Nombre" autoComplete="name" className="w-full bg-slate-50 rounded-xl px-4 py-2.5 text-base sm:text-sm font-bold text-slate-900 outline-none focus:ring-2 focus:ring-[#f2642e]" />
+                        <input value={contact.phone} onChange={e => setContact(c => ({ ...c, phone: e.target.value }))} placeholder="Teléfono" type="tel" autoComplete="tel" className="w-full bg-slate-50 rounded-xl px-4 py-2.5 text-base sm:text-sm font-bold text-slate-900 outline-none focus:ring-2 focus:ring-[#f2642e]" />
+                        <input value={contact.email} onChange={e => setContact(c => ({ ...c, email: e.target.value }))} placeholder="Correo" type="email" autoComplete="email" className="w-full bg-slate-50 rounded-xl px-4 py-2.5 text-base sm:text-sm font-bold text-slate-900 outline-none focus:ring-2 focus:ring-[#f2642e]" />
                         {!isLoggedIn && (
                             <label className="flex items-center gap-2 pt-1 text-xs font-bold text-slate-900 cursor-pointer">
                                 <input type="checkbox" checked={contact.marketing} onChange={e => setContact(c => ({ ...c, marketing: e.target.checked }))} className="w-4 h-4 accent-[#f2642e]" />
@@ -1119,162 +1308,202 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
                         )}
                     </div>
 
-                    {/* › Error de pago - SIEMPRE VISIBLE independiente del tipo de entrega */}
                     {errorMsg && (
-                        <div className="bg-red-50 border-2 border-red-200 p-4 rounded-2xl flex items-start gap-3 animate-in fade-in slide-in-from-top-2">
-                            <span className="text-xl shrink-0">❌</span>
-                            <div>
-                                <p className="font-black text-xs uppercase text-red-700 mb-1">Error al iniciar el pago</p>
-                                <p className="text-xs font-medium text-red-600">{errorMsg}</p>
-                            </div>
+                        <div className="bg-red-50 border border-red-200 p-3 rounded-xl text-xs font-bold text-red-600">
+                            {errorMsg}
                         </div>
                     )}
 
-                    <div className="mt-auto pt-6 border-t border-slate-200/50 space-y-4">
-                        {!appliedPromo ? (
-                            <form
-                                onSubmit={(e) => {
-                                    e.preventDefault();
-                                    void handleApplyPromo();
-                                }}
-                                className="space-y-1.5"
-                            >
-                                <div className="flex items-center gap-2 bg-white rounded-2xl border border-slate-200 p-1.5 pl-3 focus-within:border-slate-900 transition-colors">
-                                    <Tag size={15} className="text-slate-500 shrink-0" />
-                                    <input
-                                        value={promoInput}
-                                        onChange={(e) => {
-                                            setPromoInput(e.target.value.toUpperCase());
-                                            if (promoError) setPromoError('');
-                                        }}
-                                        placeholder="Código de descuento"
-                                        disabled={items.length === 0 || promoLoading}
-                                        className="min-w-0 flex-1 bg-transparent text-xs font-black uppercase tracking-wider text-slate-900 outline-none placeholder:normal-case placeholder:font-semibold placeholder:text-slate-400"
-                                    />
-                                    <button
-                                        type="submit"
-                                        disabled={!promoInput.trim() || items.length === 0 || promoLoading}
-                                        className="px-3.5 py-2 rounded-xl bg-slate-900 text-white text-[10px] font-black uppercase tracking-wider hover:bg-[#f2642e] disabled:opacity-40 transition-colors shrink-0"
-                                    >
-                                        {promoLoading ? <Loader2 size={14} className="animate-spin" /> : 'Aplicar'}
-                                    </button>
-                                </div>
-                                {promoError && (
-                                    <p className="text-[11px] font-bold text-red-600 px-1">{promoError}</p>
-                                )}
-                            </form>
-                        ) : (
-                            <div className="bg-emerald-50 border border-emerald-200 rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2">
-                                <div className="flex items-center gap-2 min-w-0">
-                                    <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
-                                    <div className="min-w-0">
-                                        <p className="text-xs font-black uppercase tracking-wider text-emerald-900 truncate">
-                                            {appliedPromo.code}
-                                        </p>
-                                        <p className="text-[11px] font-semibold text-emerald-700 truncate">
-                                            {appliedPromo.message}
-                                        </p>
-                                    </div>
-                                </div>
+                    {!appliedPromo ? (
+                        <form
+                            onSubmit={(e) => {
+                                e.preventDefault();
+                                void handleApplyPromo();
+                            }}
+                            className="space-y-1.5"
+                        >
+                            <div className="flex items-center gap-2 bg-white rounded-2xl border border-slate-200 p-1.5 pl-3 focus-within:border-slate-900 transition-colors">
+                                <Tag size={15} className="text-slate-500 shrink-0" />
+                                <input
+                                    value={promoInput}
+                                    onChange={(e) => {
+                                        setPromoInput(e.target.value.toUpperCase());
+                                        if (promoError) setPromoError('');
+                                    }}
+                                    placeholder="Código de descuento"
+                                    disabled={items.length === 0 || promoLoading}
+                                    className="min-w-0 flex-1 bg-transparent text-xs font-black uppercase tracking-wider text-slate-900 outline-none placeholder:normal-case placeholder:font-semibold placeholder:text-slate-400"
+                                />
                                 <button
-                                    type="button"
-                                    onClick={clearAppliedPromo}
-                                    className="text-[10px] font-black uppercase text-slate-700 hover:text-red-600 px-2 py-1 rounded-lg shrink-0"
+                                    type="submit"
+                                    disabled={!promoInput.trim() || items.length === 0 || promoLoading}
+                                    className="px-3.5 py-2 rounded-xl bg-slate-900 text-white text-[10px] font-black uppercase tracking-wider hover:bg-[#f2642e] disabled:opacity-40 transition-colors shrink-0"
                                 >
-                                    Quitar
+                                    {promoLoading ? <Loader2 size={14} className="animate-spin" /> : 'Aplicar'}
                                 </button>
                             </div>
-                        )}
-
-                        <div className="space-y-2">
-                            <div className="flex justify-between text-xs font-bold uppercase text-slate-900">
-                                <span>Subtotal</span>
-                                <span className="text-[#f2642e]">${total.toLocaleString('es-CL')}</span>
-                            </div>
-                            {promoDiscount > 0 && (
-                                <div className="flex justify-between text-xs font-bold uppercase text-emerald-700">
-                                    <span>Descuento ({appliedPromo?.code})</span>
-                                    <span>-${promoDiscount.toLocaleString('es-CL')}</span>
-                                </div>
+                            {promoError && (
+                                <p className="text-[11px] font-bold text-red-600 px-1">{promoError}</p>
                             )}
-                            <div className="flex justify-between text-xs font-bold uppercase text-slate-900">
-                                <span>Envío</span>
-                                <span className="text-[#f2642e]">
-                                    {deliveryType === 'pickup'
-                                        ? 'Gratis (Retiro)'
-                                        : appliedPromo?.freeShipping
-                                        ? 'Gratis (Cupón)'
-                                        : shippingQuote && Number.isFinite(Number(shippingQuote.cost))
-                                        ? Number(shippingQuote.cost) === 0
-                                            ? 'Gratis'
-                                            : `$${Number(shippingQuote.cost).toLocaleString('es-CL')}`
-                                        : '--'}
-                                </span>
-                            </div>
-                        </div>
-
-                        <div className="flex justify-between items-end border-t border-slate-200 pt-4">
-                            <span className="text-sm font-black uppercase text-slate-900 tracking-tight">Total a Pagar</span>
-                            <span className="text-4xl font-[900] text-[#f2642e] tracking-tighter leading-none">${finalTotal.toLocaleString('es-CL')}</span>
-                        </div>
-
-                        {!preferenceId ? (
-                            <button
-                                onClick={closedByOwner ? () => setShowClosedPopup(true) : closedByHours && !scheduleEnabled ? () => enableScheduling() : handlePreparePayment}
-                                disabled={!effectiveClosed && (!canPay || loading || items.length === 0 || (scheduleEnabled && !scheduledIso))}
-                                className={`w-full py-5 rounded-2xl font-black text-base uppercase tracking-widest shadow-2xl transition-all flex items-center justify-center gap-3 relative overflow-hidden group ${!effectiveClosed && canPay && items.length > 0 && (!scheduleEnabled || !!scheduledIso)
-                                    ? USES_MERCADO_PAGO
-                                        ? 'bg-[#009EE3] text-white hover:bg-[#0089C7] hover:scale-[1.02] shadow-blue-200'
-                                        : 'bg-[#f2642e] text-white hover:bg-[#d9551f] hover:scale-[1.02] shadow-orange-200'
-                                    : effectiveClosed
-                                        ? 'bg-slate-900 text-white hover:bg-slate-800'
-                                        : 'bg-slate-200 text-slate-900 cursor-not-allowed'
-                                    }`}
-                            >
-                                {effectiveClosed ? (
-                                    <span className="italic">{closedByHours ? 'Programar pedido' : 'No estamos atendiendo'}</span>
-                                ) : loading ? (
-                                    <Loader2 className="animate-spin" size={20} />
-                                ) : (
-                                    <>
-                                        <span className="italic">PROCEDER AL PAGO</span>
-                                        <ArrowRight size={18} strokeWidth={3} className="group-hover:translate-x-1 transition-transform" />
-                                    </>
-                                )}
-                            </button>
-                        ) : (
-                            <div className="animate-in fade-in slide-in-from-bottom-4 duration-500">
-                                <div className="bg-white p-4 rounded-2xl border-2 border-[#009EE3] shadow-xl shadow-blue-100/50 space-y-3">
-                                    <div className="flex items-center justify-between">
-                                        <p className="text-[10px] font-black uppercase text-[#009EE3] tracking-widest italic">Finalizar Pago</p>
-                                        <button
-                                            onClick={() => { setPreferenceId(null); setStatus('ready'); }}
-                                            className="text-[9px] font-black uppercase text-slate-900 hover:text-red-500 transition-colors"
-                                        >
-                                            Cancelar
-                                        </button>
-                                    </div>
-                                    <Wallet
-                                        initialization={{ preferenceId, redirectMode: 'self' }}
-                                        customization={{ valueProp: 'security_safety' }}
-                                    />
+                        </form>
+                    ) : (
+                        <div className="bg-emerald-50 border border-emerald-200 rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                                <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
+                                <div className="min-w-0">
+                                    <p className="text-xs font-black uppercase tracking-wider text-emerald-900 truncate">
+                                        {appliedPromo.code}
+                                    </p>
+                                    <p className="text-[11px] font-semibold text-emerald-700 truncate">
+                                        {appliedPromo.message}
+                                    </p>
                                 </div>
                             </div>
-                        )}
+                            <button
+                                type="button"
+                                onClick={clearAppliedPromo}
+                                className="text-[10px] font-black uppercase text-slate-700 hover:text-red-600 px-2 py-1 rounded-lg shrink-0"
+                            >
+                                Quitar
+                            </button>
+                        </div>
+                    )}
 
-                        <div className="flex flex-col items-center gap-2 mt-2">
-                            {USES_MERCADO_PAGO && <img src="/assets/mercadopago/horizontal.svg" alt="Mercado Pago" className="h-5 object-contain" />}
-                            <p className="text-[8px] font-black uppercase text-slate-900 tracking-[0.3em] italic">Transacción segura</p>
+                    <div className="bg-white p-4 rounded-2xl border border-slate-200 space-y-1.5">
+                        <div className="flex justify-between text-xs font-bold uppercase text-slate-700">
+                            <span>Subtotal</span>
+                            <span>${total.toLocaleString('es-CL')}</span>
+                        </div>
+                        {promoDiscount > 0 && (
+                            <div className="flex justify-between text-xs font-bold uppercase text-emerald-700">
+                                <span>Descuento ({appliedPromo?.code})</span>
+                                <span>-${promoDiscount.toLocaleString('es-CL')}</span>
+                            </div>
+                        )}
+                        <div className="flex justify-between text-xs font-bold uppercase text-slate-700">
+                            <span>Envío</span>
+                            <span>
+                                {deliveryType === 'pickup'
+                                    ? 'Gratis (Retiro)'
+                                    : appliedPromo?.freeShipping
+                                    ? 'Gratis (Cupón)'
+                                    : shippingQuote && Number.isFinite(Number(shippingQuote.cost))
+                                    ? Number(shippingQuote.cost) === 0
+                                        ? 'Gratis'
+                                        : `$${Number(shippingQuote.cost).toLocaleString('es-CL')}`
+                                    : '--'}
+                            </span>
+                        </div>
+                        <div className="flex justify-between items-end border-t border-slate-100 pt-2.5 mt-1">
+                            <span className="text-xs font-black uppercase text-slate-900">Total a Pagar</span>
+                            <span className="text-3xl font-[900] text-[#f2642e] tracking-tighter leading-none">${finalTotal.toLocaleString('es-CL')}</span>
                         </div>
                     </div>
+
+                    {preferenceId && (
+                        <div className="ui-pop">
+                            <div className="bg-white p-4 rounded-2xl border-2 border-[#009EE3] shadow-xl shadow-blue-100/50 space-y-3">
+                                <div className="flex items-center justify-between">
+                                    <p className="text-[10px] font-black uppercase text-[#009EE3] tracking-widest italic">Finalizar Pago</p>
+                                    <button
+                                        type="button"
+                                        onClick={() => { setPreferenceId(null); setStatus('ready'); }}
+                                        className="text-[9px] font-black uppercase text-slate-900 hover:text-red-500 transition-colors"
+                                    >
+                                        Cancelar
+                                    </button>
+                                </div>
+                                <Wallet
+                                    initialization={{ preferenceId, redirectMode: 'self' }}
+                                    customization={{ valueProp: 'security_safety' }}
+                                />
+                            </div>
+                        </div>
+                    )}
+                    </>
+                    )}
+                    </div>
+                    </div>
+
+                    {/* Fixed Bottom Action Footer (sin scroll para llegar al botón!) */}
+                    {!preferenceId && (
+                        <div className="shrink-0 bg-white border-t border-slate-200 px-5 md:px-6 py-3.5 space-y-2">
+                            {step !== 3 ? (
+                                <div className="flex items-center gap-2">
+                                    <button
+                                        type="button"
+                                        onClick={() => { setErrorMsg(''); goStep(1); }}
+                                        className="md:hidden px-3.5 py-3.5 rounded-2xl bg-slate-100 text-slate-900 font-black text-xs uppercase flex items-center gap-1 shrink-0 active:scale-[0.97] transition-transform"
+                                    >
+                                        <ChevronLeft size={16} />
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={goNextFromDelivery}
+                                        disabled={!closedByOwner && !(closedByHours && !scheduleEnabled) && (items.length === 0 || loading)}
+                                        className={`flex-1 py-4 rounded-2xl font-black text-xs md:text-sm uppercase tracking-widest transition-all active:scale-[0.98] flex items-center justify-center gap-2 ${!closedByOwner && items.length > 0
+                                            ? 'bg-slate-900 text-white hover:bg-[#f2642e] shadow-lg'
+                                            : closedByOwner
+                                                ? 'bg-slate-900 text-white'
+                                                : 'bg-slate-200 text-slate-400 cursor-not-allowed'}`}
+                                    >
+                                        <span className="italic">
+                                            {closedByOwner
+                                                ? 'No estamos atendiendo'
+                                                : closedByHours && !scheduleEnabled
+                                                    ? 'Programar pedido'
+                                                    : 'Continuar'}
+                                        </span>
+                                        {!closedByOwner && <ArrowRight size={16} strokeWidth={3} />}
+                                    </button>
+                                </div>
+                            ) : (
+                                <>
+                                    <div className="flex items-center gap-2">
+                                        <button
+                                            type="button"
+                                            onClick={() => { setErrorMsg(''); goStep(2); }}
+                                            className="px-3.5 py-4 rounded-2xl bg-slate-100 text-slate-900 font-black text-xs uppercase flex items-center gap-1 shrink-0 active:scale-[0.97] transition-transform"
+                                            aria-label="Volver"
+                                        >
+                                            <ChevronLeft size={16} />
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={closedByOwner ? () => setShowClosedPopup(true) : handlePreparePayment}
+                                            disabled={!closedByOwner && (!canPay || loading || items.length === 0 || (scheduleEnabled && !scheduledIso))}
+                                            className={`flex-1 py-4 rounded-2xl font-black text-sm uppercase tracking-widest shadow-xl transition-all active:scale-[0.98] flex items-center justify-center gap-2 group ${!closedByOwner && canPay && items.length > 0 && (!scheduleEnabled || !!scheduledIso)
+                                                ? USES_MERCADO_PAGO
+                                                    ? 'bg-[#009EE3] text-white hover:bg-[#0089C7]'
+                                                    : 'bg-[#f2642e] text-white hover:bg-[#d9551f]'
+                                                : 'bg-slate-200 text-slate-500 cursor-not-allowed'}`}
+                                        >
+                                            {loading ? (
+                                                <Loader2 className="animate-spin" size={18} />
+                                            ) : (
+                                                <>
+                                                    <span className="italic">Proceder al pago</span>
+                                                    <ArrowRight size={16} strokeWidth={3} className="group-hover:translate-x-1 transition-transform" />
+                                                </>
+                                            )}
+                                        </button>
+                                    </div>
+                                    <div className="flex items-center justify-center gap-2 pt-0.5">
+                                        {USES_MERCADO_PAGO && <img src="/assets/mercadopago/horizontal.svg" alt="Mercado Pago" className="h-4 object-contain" />}
+                                        <p className="text-[8px] font-black uppercase text-slate-600 tracking-[0.2em] italic">Transacción segura</p>
+                                    </div>
+                                </>
+                            )}
+                        </div>
+                    )}
                     </>
                     )}
                 </div>
             </div>
         </div>
         {showClosedPopup && closed && (
-            <div className="fixed inset-0 z-[130] bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-4">
-                <div className="w-full max-w-md bg-white rounded-[2rem] p-6 md:p-8 space-y-5 max-h-[85vh] overflow-y-auto shadow-2xl animate-in fade-in zoom-in-95">
+            <div className="fixed inset-0 z-[130] bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-4 ui-backdrop">
+                <div className="w-full max-w-md bg-white rounded-[2rem] p-6 md:p-8 space-y-5 max-h-[85vh] overflow-y-auto shadow-2xl ui-sheet">
                     <div className="flex justify-between items-start gap-3">
                         <div className="w-14 h-14 rounded-2xl bg-orange-50 text-[#f2642e] flex items-center justify-center">
                             <Clock size={28} />
@@ -1327,6 +1556,7 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
                             onClick={() => {
                                 enableScheduling();
                                 setShowClosedPopup(false);
+                                if (items.length > 0) setStep(2);
                             }}
                             className="w-full py-4 rounded-2xl bg-[#f2642e] text-white font-black uppercase italic tracking-tight hover:bg-[#d9551f] transition-colors"
                         >
@@ -1349,8 +1579,8 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
             </div>
         )}
         {showConfirmPopup && (
-            <div className="fixed inset-0 z-[120] bg-black/70 flex items-end sm:items-center justify-center p-4">
-                <div className="w-full max-w-md bg-white rounded-[2rem] p-6 space-y-4 max-h-[85vh] overflow-y-auto">
+            <div className="fixed inset-0 z-[120] bg-black/70 flex items-end sm:items-center justify-center p-4 ui-backdrop">
+                <div className="w-full max-w-md bg-white rounded-[2rem] p-6 space-y-4 max-h-[85dvh] overflow-y-auto ui-sheet">
                     <p className="text-[10px] font-black uppercase tracking-widest text-orange-500">Mesa {tableSession?.tableNumber}</p>
                     <h2 className="text-2xl font-black italic uppercase tracking-tighter">
                         {isFirstPlate ? 'Confirma tu primer plato' : 'Confirma tu pedido'}

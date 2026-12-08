@@ -345,10 +345,10 @@ export const CevicheBuilderModal = ({
     return (
         <div className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center">
             {/* Backdrop */}
-            <div className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm transition-opacity animate-in fade-in" onClick={onClose} />
+            <div className="absolute inset-0 bg-slate-900/60 backdrop-blur-sm ui-backdrop" onClick={onClose} />
 
             {/* Modal Content */}
-            <div className="relative w-full max-w-xl bg-white rounded-t-[2.5rem] sm:rounded-[3rem] shadow-2xl overflow-hidden animate-in slide-in-from-bottom duration-500 max-h-[90vh] flex flex-col">
+            <div className="relative w-full max-w-xl bg-white rounded-t-[2.5rem] sm:rounded-[3rem] shadow-2xl overflow-hidden ui-sheet max-h-[90dvh] flex flex-col">
                 
                 {/* Header */}
                 <header className="p-6 md:p-8 flex items-center justify-between shrink-0 relative z-10">
@@ -372,7 +372,7 @@ export const CevicheBuilderModal = ({
 
                 <div className="flex-1 overflow-y-auto px-6 md:px-8 pb-32">
                     {isSuccess ? (
-                        <div className="py-12 text-center animate-in zoom-in duration-300">
+                        <div className="py-12 text-center ui-pop">
                             <div className="w-24 h-24 bg-green-500 text-white rounded-full flex items-center justify-center mx-auto mb-8 shadow-2xl shadow-green-500/30">
                                 <Check size={48} strokeWidth={3} />
                             </div>
@@ -399,7 +399,7 @@ export const CevicheBuilderModal = ({
                             </div>
                         </div>
                     ) : (
-                        <div className="space-y-8 animate-in fade-in slide-in-from-right-4 duration-500" key={step}>
+                        <div className="space-y-8 ui-step-forward" key={step}>
                             
                             {/* Step Indicator */}
                             {totalSteps > 0 && (
@@ -790,7 +790,7 @@ export const CevicheBuilderModal = ({
                                             </div>
                                         </div>
                                         {product.maxQuantity != null && quantity >= product.maxQuantity && product.maxQuantity < 999 && (
-                                            <p className="text-[9px] font-black text-red-500 uppercase tracking-wider text-right mt-1 animate-in fade-in">
+                                            <p className="text-[9px] font-black text-red-500 uppercase tracking-wider text-right mt-1 ui-pop">
                                                 Máximo disponible por inventario
                                             </p>
                                         )}

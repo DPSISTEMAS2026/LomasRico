@@ -109,8 +109,8 @@ export default function AuthModal({ isOpen, onClose, initialMode = 'LOGIN' }: Pr
                             : '';
 
     return (
-        <div className="fixed inset-0 bg-black/80 z-[100] flex items-center justify-center p-4 backdrop-blur-sm">
-            <div className="bg-white rounded-[2rem] md:rounded-[2.5rem] w-full max-w-md p-6 md:p-10 relative overflow-hidden animate-in zoom-in-95 duration-300 shadow-2xl">
+        <div className="fixed inset-0 bg-black/75 z-[100] flex items-end sm:items-center justify-center p-0 sm:p-4 backdrop-blur-sm ui-backdrop">
+            <div className="bg-white rounded-t-[2rem] sm:rounded-[2.5rem] w-full max-w-md max-h-[90dvh] overflow-y-auto p-6 md:p-10 relative ui-sheet shadow-2xl">
                 <button onClick={onClose} className="absolute top-6 right-6 p-2 rounded-full hover:bg-slate-100 transition-colors">
                     <X size={20} className="text-slate-900" />
                 </button>

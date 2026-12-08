@@ -43,14 +43,14 @@ function CategoryMosaic({ photos }: { photos: string[] }) {
     const pics = photos.slice(0, 4);
     if (pics.length === 0) {
         return (
-            <div className="absolute inset-0 bg-slate-100 flex items-center justify-center">
+            <div className="absolute inset-0 bg-[#f2ece3] flex items-center justify-center">
                 <img src="/assets/Logo Restaurante.png" alt="" className="h-16 w-16 object-contain opacity-30" />
             </div>
         );
     }
 
     const cell = (src: string, extra = '') => (
-        <div key={src} className={`relative overflow-hidden bg-slate-100 ${extra}`}>
+        <div key={src} className={`relative overflow-hidden bg-[#efe8dd] ${extra}`}>
             <img
                 src={src}
                 alt=""
@@ -208,8 +208,21 @@ export const ProductGrid = () => {
     };
 
     if (loading) return (
-        <div className="flex items-center justify-center py-20">
-            <div className="w-10 h-10 border-4 border-orange-200 border-t-orange-600 rounded-full animate-spin"></div>
+        <div id="catalog-root" className="relative pb-20 min-w-0">
+            <div className="max-w-7xl mx-auto px-4 md:px-6 pt-6 md:pt-8">
+                <div className="flex flex-col items-center mb-8 md:mb-10 gap-2.5">
+                    <div className="h-3 w-36 rounded-full ui-skeleton" />
+                    <div className="h-9 sm:h-11 w-56 sm:w-72 rounded-2xl ui-skeleton" />
+                </div>
+                <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
+                    {Array.from({ length: 8 }).map((_, i) => (
+                        <div
+                            key={i}
+                            className="aspect-square rounded-[1.6rem] ui-skeleton border border-orange-950/[0.05] shadow-[0_6px_24px_rgba(28,25,23,0.04)]"
+                        />
+                    ))}
+                </div>
+            </div>
         </div>
     );
 
@@ -227,13 +240,13 @@ export const ProductGrid = () => {
 
     return (
         <div id="catalog-root" className="relative pb-20 min-w-0">
-            <div className="max-w-7xl mx-auto px-4 md:px-6 pt-8 md:pt-10">
+            <div className="max-w-7xl mx-auto px-4 md:px-6 pt-6 md:pt-8">
                 {selectedCategory ? (
-                    <div className="flex items-center gap-3 mb-6 min-h-[52px]">
+                    <div className="flex items-center gap-3 mb-6 min-h-[48px] ui-step-forward" key={`head-${selectedCategory}`}>
                         <button
                             type="button"
                             onClick={backToCategories}
-                            className="flex items-center justify-center h-11 w-11 rounded-2xl bg-white border border-slate-100 shadow-sm text-slate-700"
+                            className="flex items-center justify-center h-11 w-11 rounded-2xl bg-white border border-stone-200/80 shadow-sm text-slate-700 hover:border-orange-300 hover:text-[#f2642e] active:scale-95 transition-all"
                             aria-label="Volver a categorías"
                         >
                             <ArrowLeft size={18} />
@@ -247,7 +260,7 @@ export const ProductGrid = () => {
                             </h2>
                         </div>
                         {currentCat && (
-                            <span className="ml-auto text-xs font-bold text-slate-900 uppercase tracking-widest bg-white border border-slate-100 px-3 py-1 rounded-full">
+                            <span className="ml-auto text-xs font-bold text-slate-900 uppercase tracking-widest bg-white border border-stone-200/80 px-3 py-1 rounded-full shadow-sm">
                                 {displayProducts.length} opc.
                             </span>
                         )}
@@ -258,11 +271,14 @@ export const ProductGrid = () => {
                         )}
                     </div>
                 ) : (
-                    <div className="text-center mb-10 md:mb-12">
-                        <p className="text-xs sm:text-sm font-black uppercase tracking-[0.38em] text-[#f2642e]">
-                            Elige una categoría
-                        </p>
-                        <h2 className="mt-2 text-4xl sm:text-5xl md:text-6xl font-[900] italic uppercase text-slate-900">
+                    <div className="text-center mb-7 md:mb-10 ui-card-in">
+                        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/80 border border-orange-950/[0.08] shadow-[0_2px_10px_rgba(28,25,23,0.04)] mb-2.5">
+                            <span className="w-1.5 h-1.5 rounded-full bg-[#f2642e]" />
+                            <p className="text-[10px] sm:text-xs font-black uppercase tracking-[0.28em] text-[#f2642e]">
+                                Elige una categoría
+                            </p>
+                        </div>
+                        <h2 className="text-3xl sm:text-5xl md:text-6xl font-[900] italic uppercase text-slate-900 tracking-tight">
                             Nuestro menú
                         </h2>
                     </div>
@@ -271,20 +287,21 @@ export const ProductGrid = () => {
                 <div className="relative min-h-[28rem]">
                     <div className={`catalog-stage ${selectedCategory ? 'catalog-stage-out-left absolute inset-x-0 top-0' : 'catalog-stage-in'}`}>
                         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
-                            {categories.map((cat) => (
+                            {categories.map((cat, idx) => (
                                 <button
                                     key={cat.id}
                                     type="button"
                                     onClick={() => openCategory(cat.id)}
-                                    className="group relative aspect-square rounded-[1.6rem] overflow-hidden bg-white border border-slate-100 shadow-[0_8px_30px_rgba(15,23,42,0.04)] text-center hover:-translate-y-1 hover:shadow-[0_18px_44px_rgba(242,100,46,0.28)] hover:ring-2 hover:ring-[#f2642e]/50 active:scale-[0.98] transition-all duration-300"
+                                    style={{ '--stagger': `${Math.min(idx, 7) * 38}ms` } as React.CSSProperties}
+                                    className="ui-card-in group relative aspect-square rounded-[1.6rem] overflow-hidden bg-white border border-white/80 shadow-[0_10px_28px_rgba(28,25,23,0.08)] text-center hover:-translate-y-1 hover:shadow-[0_18px_40px_rgba(242,100,46,0.24)] hover:ring-2 hover:ring-[#f2642e]/50 active:scale-[0.98] transition-all duration-300"
                                 >
                                     <CategoryMosaic photos={cat.photos} />
-                                    <div className="absolute inset-0 bg-black/45 transition-colors duration-300 group-hover:bg-black/25" />
+                                    <div className="absolute inset-0 bg-gradient-to-t from-black/65 via-black/35 to-black/20 transition-opacity duration-300 group-hover:opacity-80" />
                                     <div className="absolute inset-0 flex flex-col items-center justify-center px-3 transition-transform duration-300 group-hover:scale-105">
                                         <span className="w-full px-3 font-black uppercase text-center text-[clamp(1.05rem,4.2vw,1.7rem)] tracking-wide text-white leading-tight drop-shadow-[0_2px_10px_rgba(0,0,0,0.65)]">
                                             {cat.name}
                                         </span>
-                                        <span className="mt-2 text-[11px] sm:text-sm font-bold uppercase tracking-[0.2em] text-white/85">
+                                        <span className="mt-2 px-2.5 py-0.5 rounded-full bg-black/30 backdrop-blur-[2px] text-[10px] sm:text-xs font-bold uppercase tracking-[0.18em] text-white/95">
                                             {cat.count} opc.
                                         </span>
                                     </div>
@@ -295,12 +312,16 @@ export const ProductGrid = () => {
 
                     <div className={`catalog-stage ${selectedCategory && currentCat ? 'catalog-stage-in' : 'catalog-stage-out-right absolute inset-x-0 top-0'}`}>
                         {currentCat && (
-                            <div className={`grid ${displayProducts.length === 1 ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-2'} lg:grid-cols-3 xl:grid-cols-4 gap-x-4 gap-y-8 sm:gap-x-6 sm:gap-y-10`}>
-                                {displayProducts.map((product) => (
+                            <div
+                                key={currentCat.id}
+                                className={`grid ${displayProducts.length === 1 ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-2'} lg:grid-cols-3 xl:grid-cols-4 gap-x-3.5 gap-y-6 sm:gap-x-6 sm:gap-y-8`}
+                            >
+                                {displayProducts.map((product, idx) => (
                                     <ProductCard
                                         key={product.id}
                                         product={product}
                                         onAdd={handleAddClick}
+                                        index={idx}
                                     />
                                 ))}
                             </div>

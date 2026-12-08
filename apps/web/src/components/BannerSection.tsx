@@ -43,6 +43,7 @@ const INTERVAL_MS = 5000;
 export function BannerSection() {
   const [slides, setSlides] = useState<BannerSlide[]>(DEFAULT_SLIDES);
   const [index, setIndex] = useState(0);
+  const [prevSlide, setPrevSlide] = useState<BannerSlide | null>(null);
   const [paused, setPaused] = useState(false);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
@@ -82,13 +83,22 @@ export function BannerSection() {
   const safeIndex = slides.length > 0 ? index % slides.length : 0;
   const slide = slides[safeIndex] || DEFAULT_SLIDES[0];
 
+  const goToSlide = (nextIdx: number) => {
+    setPrevSlide(slide);
+    setIndex(nextIdx);
+  };
+
   useEffect(() => {
     if (paused || slides.length < 2) return;
     const timer = window.setInterval(() => {
-      setIndex((i) => (i + 1) % slides.length);
+      setIndex((i) => {
+        const curr = slides[i % slides.length];
+        if (curr) setPrevSlide(curr);
+        return (i + 1) % slides.length;
+      });
     }, INTERVAL_MS);
     return () => window.clearInterval(timer);
-  }, [paused, slides.length]);
+  }, [paused, slides]);
 
   useEffect(() => {
     if (slides.length < 2) return;
@@ -114,8 +124,21 @@ export function BannerSection() {
       onFocusCapture={() => setPaused(true)}
       onBlurCapture={() => setPaused(false)}
     >
-      {/* Una sola foto: la del tamaño de la pantalla y la que está en vista. */}
-      <div className="w-full aspect-[3/2] md:aspect-[3/1] overflow-hidden bg-[#fff6ea] relative">
+      {/* Crossfade real: mantiene el slide anterior debajo mientras entra el nuevo sin flash en blanco */}
+      <div className="w-full aspect-[3/2] md:aspect-[3/1] overflow-hidden bg-[#f5ece0] relative border-b border-orange-950/[0.07]">
+        {prevSlide && prevSlide.id !== slide.id && (
+          <picture key={`prev-${prevSlide.id}`} aria-hidden="true">
+            <source media="(min-width: 768px)" srcSet={prevSlide.desktop} />
+            <img
+              src={prevSlide.mobile}
+              alt=""
+              width={1536}
+              height={1024}
+              decoding="async"
+              className="absolute inset-0 w-full h-full object-cover object-center"
+            />
+          </picture>
+        )}
         <picture key={slide.id}>
           <source media="(min-width: 768px)" srcSet={slide.desktop} />
           <img
@@ -125,9 +148,10 @@ export function BannerSection() {
             height={1024}
             decoding="async"
             fetchPriority="high"
-            className="absolute inset-0 w-full h-full object-cover object-center animate-in fade-in duration-700"
+            className="absolute inset-0 w-full h-full object-cover object-center ui-banner-in"
           />
         </picture>
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-black/25 to-transparent" />
       </div>
 
       {slide.hasCoupon && slide.code && (
@@ -158,8 +182,8 @@ export function BannerSection() {
               type="button"
               aria-label={`Banner ${i + 1}: ${s.alt}`}
               aria-current={i === safeIndex}
-              onClick={() => setIndex(i)}
-              className={`h-2 rounded-full transition-all pointer-events-auto ${
+              onClick={() => goToSlide(i)}
+              className={`h-2 rounded-full transition-all duration-300 pointer-events-auto ${
                 i === safeIndex ? 'w-6 bg-[#f2642e]' : 'w-2 bg-white/80 hover:bg-white'
               }`}
             />

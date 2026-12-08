@@ -9,9 +9,10 @@ import { FALLBACK_PRODUCT_IMAGE, resolveProductImage } from '../../lib/productIm
 interface ProductCardProps {
     product: Product;
     onAdd: (product: Product) => void;
+    index?: number;
 }
 
-export const ProductCard = ({ product, onAdd }: ProductCardProps) => {
+export const ProductCard = ({ product, onAdd, index = 0 }: ProductCardProps) => {
     const imgInfo = resolveProductImage(product.imageUrl);
     const displayImage = imgInfo.isFallback ? imgInfo.src : cloudinaryTransform(imgInfo.src, CLOUDINARY_CARD);
     const { price: displayPrice, isStartingFrom } = productDisplayPrice(product);
@@ -22,9 +23,17 @@ export const ProductCard = ({ product, onAdd }: ProductCardProps) => {
     const videoSrc = product.hoverVideoUrl || '';
     
     const videoRef = useRef<HTMLVideoElement>(null);
+    const imgRef = useRef<HTMLImageElement>(null);
     const descRef = useRef<HTMLParagraphElement>(null);
+    const [imgLoaded, setImgLoaded] = useState(false);
     const [expanded, setExpanded] = useState(false);
     const [clamped, setClamped] = useState(false);
+
+    useEffect(() => {
+        if (imgRef.current?.complete && imgRef.current.naturalWidth > 0) {
+            setImgLoaded(true);
+        }
+    }, [displayImage]);
 
     useEffect(() => {
         const el = descRef.current;
@@ -52,30 +61,34 @@ export const ProductCard = ({ product, onAdd }: ProductCardProps) => {
 
     return (
         <div
-            className={`bg-white rounded-[2.5rem] overflow-hidden shadow-[0_10px_40px_rgba(0,0,0,0.04)] transition-all duration-500 group border flex flex-col h-full animate-in fade-in zoom-in duration-700
+            style={{ '--stagger': `${Math.min(index, 7) * 35}ms` } as React.CSSProperties}
+            className={`ui-card-in bg-white rounded-[2rem] sm:rounded-[2.4rem] overflow-hidden shadow-[0_8px_28px_rgba(28,25,23,0.06)] transition-all duration-300 group border flex flex-col h-full
                 ${isOutOfStock
-                    ? 'border-slate-200 opacity-60 grayscale-[30%] cursor-not-allowed'
-                    : 'border-slate-50 hover:border-orange-100 hover:shadow-[0_20px_50px_rgba(0,0,0,0.08)]'
+                    ? 'border-stone-200 opacity-60 grayscale-[30%] cursor-not-allowed'
+                    : 'border-stone-200/70 hover:border-orange-200 hover:-translate-y-0.5 hover:shadow-[0_18px_40px_rgba(28,25,23,0.1)]'
                 }`}
             onMouseEnter={handleMouseEnter}
             onMouseLeave={handleMouseLeave}
         >
             {/* Image Container - Focused on Product */}
-            <div className="relative aspect-square overflow-hidden bg-slate-50">
+            <div className="relative aspect-square overflow-hidden bg-[#f3ede4]">
                 <img
+                    ref={imgRef}
                     src={displayImage}
                     alt={product.name}
                     loading="lazy"
                     decoding="async"
-                    className={imgInfo.isFallback
+                    onLoad={() => setImgLoaded(true)}
+                    className={`${imgInfo.isFallback
                         ? 'w-full h-full object-contain p-8 opacity-25'
-                        : `w-full h-full object-cover transition-transform duration-1000 ${isOutOfStock ? '' : 'group-hover:scale-110'} ${hasVideo ? 'group-hover:opacity-0' : ''}`}
+                        : `w-full h-full object-cover transition-[transform,opacity] duration-500 ease-out ${imgLoaded ? 'opacity-100' : 'opacity-0'} ${isOutOfStock ? '' : 'group-hover:scale-105'} ${hasVideo ? 'group-hover:opacity-0' : ''}`}`}
                     onError={(e) => {
                         const target = e.target as HTMLImageElement;
                         if (!target.src.includes('Logo')) {
                             target.src = FALLBACK_PRODUCT_IMAGE;
                             target.className = 'w-full h-full object-contain p-8 opacity-20';
                         }
+                        setImgLoaded(true);
                     }}
                 />
 
@@ -102,7 +115,7 @@ export const ProductCard = ({ product, onAdd }: ProductCardProps) => {
                 {/* AGOTADO Overlay */}
                 {isOutOfStock && (
                     <div className="absolute inset-0 bg-slate-900/40 flex items-center justify-center backdrop-blur-[1px]">
-                        <div className="bg-white/95 backdrop-blur-xl px-6 py-3 rounded-2xl shadow-2xl border border-slate-200 flex items-center gap-2.5 animate-in zoom-in duration-300">
+                        <div className="bg-white/95 backdrop-blur-xl px-6 py-3 rounded-2xl shadow-2xl border border-slate-200 flex items-center gap-2.5 ui-pop">
                             <AlertTriangle size={16} className="text-red-500" strokeWidth={3} />
                             <span className="text-sm font-black uppercase italic tracking-[0.15em] text-slate-800">Agotado</span>
                         </div>

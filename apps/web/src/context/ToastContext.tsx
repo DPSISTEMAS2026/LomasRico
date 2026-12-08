@@ -72,11 +72,11 @@ function ToastContainer({ toasts, onDismiss }: { toasts: Toast[]; onDismiss: (id
     if (toasts.length === 0) return null;
 
     return (
-        <div className="fixed bottom-6 right-6 z-[200] flex flex-col gap-3 max-w-sm">
+        <div className="fixed bottom-4 left-4 right-4 sm:left-auto sm:bottom-6 sm:right-6 z-[200] flex flex-col gap-3 sm:max-w-sm">
             {toasts.map(toast => (
                 <div
                     key={toast.id}
-                    className={`flex items-start gap-3 px-4 py-3 rounded-2xl border shadow-lg backdrop-blur-md animate-in slide-in-from-right fade-in duration-300 cursor-pointer ${COLORS[toast.type]}`}
+                    className={`flex items-start gap-3 px-4 py-3 rounded-2xl border shadow-lg backdrop-blur-md ui-step-forward cursor-pointer ${COLORS[toast.type]}`}
                     onClick={() => onDismiss(toast.id)}
                     role="alert"
                 >

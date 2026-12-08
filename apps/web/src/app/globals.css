@@ -88,7 +88,8 @@ body {
 }
 
 .catalog-stage {
-  transition: opacity 320ms ease, transform 320ms ease;
+  transition: opacity 280ms cubic-bezier(0.22, 1, 0.36, 1), transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: opacity, transform;
 }
 
 .catalog-stage-in {
@@ -98,12 +99,173 @@ body {
 
 .catalog-stage-out-left {
   opacity: 0;
-  transform: translateX(-18px);
+  transform: translateX(-20px);
   pointer-events: none;
 }
 
 .catalog-stage-out-right {
   opacity: 0;
-  transform: translateX(18px);
+  transform: translateX(20px);
   pointer-events: none;
+}
+
+/* Transiciones livianas con curva física (sin librerías extra) */
+@keyframes uiBackdropIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes uiSheetMobileIn {
+  from { opacity: 0; transform: translateY(28px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes uiSheetDesktopIn {
+  from { opacity: 0; transform: translateY(10px) scale(0.975); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes uiStepForward {
+  from { opacity: 0; transform: translateX(18px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+@keyframes uiStepBack {
+  from { opacity: 0; transform: translateX(-18px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+@keyframes uiPopIn {
+  from { opacity: 0; transform: scale(0.94); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+.ui-backdrop {
+  animation: uiBackdropIn 180ms ease-out both;
+}
+
+.ui-sheet {
+  animation: uiSheetMobileIn 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (min-width: 640px) {
+  .ui-sheet {
+    animation: uiSheetDesktopIn 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+}
+
+.ui-step-forward {
+  animation: uiStepForward 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.ui-step-back {
+  animation: uiStepBack 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.ui-pop {
+  animation: uiPopIn 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.ui-expand {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease-out;
+}
+
+.ui-expand[data-open='true'] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.ui-expand > div {
+  overflow: hidden;
+}
+
+/* Fondo cálido con grano fino tipo papel (0 KB de imágenes externas) */
+.catalog-surface {
+  position: relative;
+  background-color: #faf6f0;
+  background-image:
+    radial-gradient(ellipse 90% 420px at 50% 0%, rgba(242, 100, 46, 0.085), transparent 72%),
+    radial-gradient(circle at 88% 36%, rgba(251, 191, 130, 0.12), transparent 44%),
+    radial-gradient(circle at 12% 72%, rgba(242, 100, 46, 0.045), transparent 46%);
+}
+
+.catalog-surface::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.032;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  background-repeat: repeat;
+  z-index: 0;
+}
+
+.catalog-surface > * {
+  position: relative;
+  z-index: 1;
+}
+
+@keyframes uiCardIn {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.ui-card-in {
+  animation: uiCardIn 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: var(--stagger, 0ms);
+}
+
+@keyframes uiBannerFade {
+  from {
+    opacity: 0;
+    transform: scale(1.015);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.ui-banner-in {
+  animation: uiBannerFade 550ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes uiWarmShimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.ui-skeleton {
+  background: linear-gradient(90deg, #efe9e0 25%, #f8f4ee 50%, #efe9e0 75%);
+  background-size: 200% 100%;
+  animation: uiWarmShimmer 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-backdrop,
+  .ui-sheet,
+  .ui-step-forward,
+  .ui-step-back,
+  .ui-pop,
+  .ui-expand,
+  .ui-card-in,
+  .ui-banner-in,
+  .ui-skeleton,
+  .catalog-stage {
+    animation: none !important;
+    transition: none !important;
+  }
 }
