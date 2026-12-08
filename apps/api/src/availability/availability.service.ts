@@ -94,7 +94,7 @@ export class AvailabilityService {
             }),
             (this.prisma as any).consumptionRule.findMany({
                 where: { sellingProductId: { not: null } },
-                include: { items: true },
+                include: { items: true, products: true },
             }),
             this.prisma.sellingProduct.findMany({
                 where: { isActive: true },
@@ -155,7 +155,9 @@ export class AvailabilityService {
 
         for (const product of products) {
             const v2Rule = v2BaseByProduct.get(product.id);
-            if (v2Rule && Array.isArray(v2Rule.items) && v2Rule.items.length > 0) {
+            const directItems = Array.isArray(v2Rule?.items) ? v2Rule.items : [];
+            const includedProducts = Array.isArray(v2Rule?.products) ? v2Rule.products : [];
+            if (v2Rule && (directItems.length > 0 || includedProducts.length > 0)) {
                 let minSizeW = v2MinSizeByProduct.get(product.id);
                 if (!minSizeW) {
                     for (const pm of (product as any).productModifiers || []) {
@@ -170,7 +172,28 @@ export class AvailabilityService {
                     }
                 }
                 const scale = v2Rule.weightGrams > 0 && minSizeW ? minSizeW / v2Rule.weightGrams : 1;
-                result.set(product.id, this.calculateFromV2Rule(product.id, v2Rule.items, scale, stockMap));
+                const combinedByInv = new Map<string, number>();
+                for (const it of directItems) {
+                    const q = (Number(it.quantity) || 0) * scale;
+                    if (q > 0) combinedByInv.set(it.inventoryItemId, (combinedByInv.get(it.inventoryItemId) || 0) + q);
+                }
+                for (const rp of includedProducts) {
+                    const compRule = v2BaseByProduct.get(rp.componentProductId);
+                    if (!compRule || !Array.isArray(compRule.items)) continue;
+                    const compBaseW = Number(compRule.weightGrams) || 0;
+                    const targetCompW = Number(rp.weightGrams) || 0;
+                    const compScale = targetCompW > 0 && compBaseW > 0 ? targetCompW / compBaseW : 1;
+                    const compQty = Math.max(0.01, Number(rp.quantity) || 1);
+                    for (const ci of compRule.items) {
+                        const q = (Number(ci.quantity) || 0) * compScale * compQty;
+                        if (q > 0) combinedByInv.set(ci.inventoryItemId, (combinedByInv.get(ci.inventoryItemId) || 0) + q);
+                    }
+                }
+                const combinedItems = [...combinedByInv.entries()].map(([inventoryItemId, quantity]) => ({
+                    inventoryItemId,
+                    quantity,
+                }));
+                result.set(product.id, this.calculateFromV2Rule(product.id, combinedItems, 1, stockMap));
             } else {
                 const availability = await this.calculateForProduct(product, stockMap, true);
                 result.set(product.id, availability);

@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
 import { CEVICHE_RULES } from './ceviche-rules';
 import { cleanModifierLabel } from '../common/clean-label';
@@ -10,6 +10,17 @@ export interface RuleItemInput {
     unit?: string; // G | KG | ML | LT | UN
     role?: string;
     omitIfNoVeggies?: boolean;
+}
+
+export interface RuleProductInput {
+    componentProductId: string;
+    quantity: number;
+    weightGrams?: number | null;
+}
+
+export function isPromoCategory(category?: string | null): boolean {
+    const c = String(category || '').trim();
+    return /promo|combo/i.test(c) && !/roll/i.test(c);
 }
 
 export interface ResolvedConsumptionItem {
@@ -120,7 +131,7 @@ const INVENTORY_COST_SELECT = {
 };
 
 @Injectable()
-export class ConsumptionEngineService {
+export class ConsumptionEngineService implements OnModuleInit {
     private readonly logger = new Logger(ConsumptionEngineService.name);
     private sheetsCache: { data: any[]; ts: number } | null = null;
     private sheetsInflight: Promise<any[]> | null = null;
@@ -129,6 +140,57 @@ export class ConsumptionEngineService {
     private static readonly REPORT_CACHE_TTL_MS = 45_000;
 
     constructor(private readonly prisma: PrismaService) {}
+
+    async onModuleInit() {
+        await this.ensureRuleProductsTable();
+    }
+
+    private async ensureRuleProductsTable() {
+        try {
+            await this.prisma.$executeRawUnsafe(`
+                CREATE TABLE IF NOT EXISTS "ConsumptionRuleProduct" (
+                    "id" TEXT NOT NULL,
+                    "ruleId" TEXT NOT NULL,
+                    "componentProductId" TEXT NOT NULL,
+                    "quantity" DOUBLE PRECISION NOT NULL DEFAULT 1,
+                    "weightGrams" DOUBLE PRECISION,
+                    CONSTRAINT "ConsumptionRuleProduct_pkey" PRIMARY KEY ("id"),
+                    CONSTRAINT "ConsumptionRuleProduct_ruleId_fkey" FOREIGN KEY ("ruleId") REFERENCES "ConsumptionRule"("id") ON DELETE CASCADE ON UPDATE CASCADE,
+                    CONSTRAINT "ConsumptionRuleProduct_componentProductId_fkey" FOREIGN KEY ("componentProductId") REFERENCES "SellingProduct"("id") ON DELETE CASCADE ON UPDATE CASCADE
+                );
+            `);
+            await this.prisma.$executeRawUnsafe(
+                `CREATE INDEX IF NOT EXISTS "ConsumptionRuleProduct_ruleId_idx" ON "ConsumptionRuleProduct"("ruleId");`,
+            );
+            await this.prisma.$executeRawUnsafe(
+                `CREATE INDEX IF NOT EXISTS "ConsumptionRuleProduct_componentProductId_idx" ON "ConsumptionRuleProduct"("componentProductId");`,
+            );
+        } catch (err: any) {
+            this.logger.warn(`ensureRuleProductsTable skipped: ${err?.message || err}`);
+        }
+    }
+
+    private computeDirectRuleCost(rule: any): number {
+        return (rule?.items || []).reduce(
+            (s: number, ri: any) => s + (Number(ri.quantity) || 0) * effectiveUnitCost(ri.inventoryItem),
+            0,
+        );
+    }
+
+    private computeComponentProductCost(
+        rp: { componentProductId: string; quantity?: number; weightGrams?: number | null },
+        baseRuleByProduct: Map<string, any>,
+    ): { unitCost: number; subtotal: number } {
+        const compRule = baseRuleByProduct.get(rp.componentProductId);
+        if (!compRule) return { unitCost: 0, subtotal: 0 };
+        const rawCost = this.computeDirectRuleCost(compRule);
+        const compBaseW = Number(compRule.weightGrams) || 0;
+        const targetW = Number(rp.weightGrams) || 0;
+        const scale = targetW > 0 && compBaseW > 0 ? targetW / compBaseW : 1;
+        const unitCost = rawCost * scale;
+        const qty = Math.max(0, Number(rp.quantity) || 0);
+        return { unitCost, subtotal: unitCost * qty };
+    }
 
     invalidateCache() {
         this.sheetsCache = null;
@@ -188,6 +250,13 @@ export class ConsumptionEngineService {
                                             inventoryItem: { select: INVENTORY_COST_SELECT },
                                         },
                                     },
+                                    products: {
+                                        select: {
+                                            componentProductId: true,
+                                            quantity: true,
+                                            weightGrams: true,
+                                        },
+                                    },
                                 },
                             },
                         },
@@ -199,6 +268,11 @@ export class ConsumptionEngineService {
                 ]);
 
                 const globalOptIds = new Set((globalOptRules as any[]).map((r) => r.modifierOptionId));
+                const baseRuleByProduct = new Map<string, any>();
+                for (const p of products as any[]) {
+                    const br = (p.consumptionRules || []).find((r: any) => !r.modifierOptionId);
+                    if (br) baseRuleByProduct.set(p.id, br);
+                }
 
                 const mapped = products.map((p: any) => {
                     const rules: any[] = p.consumptionRules || [];
@@ -212,10 +286,14 @@ export class ConsumptionEngineService {
                         (o: any) => configuredOptIds.has(o.id) || globalOptIds.has(o.id),
                     ).length;
 
-                    const baseCost = (baseRule?.items || []).reduce(
-                        (s: number, ri: any) => s + (Number(ri.quantity) || 0) * effectiveUnitCost(ri.inventoryItem),
+                    const directBaseCost = this.computeDirectRuleCost(baseRule);
+                    const productsBaseCost = (baseRule?.products || []).reduce(
+                        (s: number, rp: any) => s + this.computeComponentProductCost(rp, baseRuleByProduct).subtotal,
                         0,
                     );
+                    const baseCost = directBaseCost + productsBaseCost;
+                    const baseItemsCount = baseRule?.items?.length || 0;
+                    const baseProductsCount = baseRule?.products?.length || 0;
 
                     let status: 'READY' | 'PARTIAL' | 'EMPTY' = 'EMPTY';
                     if (baseRule || configuredOptions > 0) {
@@ -233,11 +311,13 @@ export class ConsumptionEngineService {
                         id: p.id,
                         name: p.name,
                         category: p.category || 'SIN CATEGORÍA',
+                        isPromoCategory: isPromoCategory(p.category),
                         price: Number(p.price) || 0,
                         showOnWeb: p.showOnWeb !== false,
                         imageUrl: p.imageUrl || null,
-                        hasBaseRule: !!baseRule,
-                        baseItemsCount: baseRule?.items?.length || 0,
+                        hasBaseRule: !!baseRule && (baseItemsCount > 0 || baseProductsCount > 0 || baseRule.kind === 'BASE_CEVICHE'),
+                        baseItemsCount,
+                        baseProductsCount,
                         baseWeightGrams: baseRule?.weightGrams || null,
                         baseCost: Math.round(baseCost),
                         usesCevicheRule: baseRule ? baseRule.kind === 'BASE_CEVICHE' : hasProteinGroup,
@@ -293,6 +373,13 @@ export class ConsumptionEngineService {
                                 },
                             },
                         },
+                        products: {
+                            include: {
+                                componentProduct: {
+                                    select: { id: true, name: true, category: true, price: true, isActive: true },
+                                },
+                            },
+                        },
                     },
                 },
             },
@@ -303,25 +390,55 @@ export class ConsumptionEngineService {
         const productOptionIds = (product.productModifiers || []).flatMap((pm: any) =>
             (pm.modifierGroup?.options || []).map((o: any) => o.id),
         );
-        const globalOptionRules: any[] = productOptionIds.length
-            ? await (this.prisma as any).consumptionRule.findMany({
-                  where: { sellingProductId: null, modifierOptionId: { in: productOptionIds } },
-                  include: {
-                      items: {
-                          include: {
-                              inventoryItem: {
-                                  include: {
-                                      productionRecipe: { include: { items: { include: { ingredient: true } } } },
+        const rules: any[] = product.consumptionRules || [];
+        const baseRule = rules.find((r) => !r.modifierOptionId) || null;
+        const componentProductIds = [
+            ...new Set<string>(
+                rules.flatMap((r: any) => (r.products || []).map((rp: any) => rp.componentProductId).filter(Boolean)),
+            ),
+        ];
+
+        const [globalOptionRules, componentBaseRules]: [any[], any[]] = await Promise.all([
+            productOptionIds.length
+                ? (this.prisma as any).consumptionRule.findMany({
+                      where: { sellingProductId: null, modifierOptionId: { in: productOptionIds } },
+                      include: {
+                          items: {
+                              include: {
+                                  inventoryItem: {
+                                      include: {
+                                          productionRecipe: { include: { items: { include: { ingredient: true } } } },
+                                      },
                                   },
                               },
                           },
                       },
-                  },
-              })
-            : [];
+                  })
+                : Promise.resolve([]),
+            componentProductIds.length
+                ? (this.prisma as any).consumptionRule.findMany({
+                      where: { sellingProductId: { in: componentProductIds }, modifierOptionId: null },
+                      select: {
+                          sellingProductId: true,
+                          kind: true,
+                          weightGrams: true,
+                          proteinGrams: true,
+                          items: {
+                              select: {
+                                  quantity: true,
+                                  inventoryItem: { select: INVENTORY_COST_SELECT },
+                              },
+                          },
+                      },
+                  })
+                : Promise.resolve([]),
+        ]);
 
-        const rules: any[] = product.consumptionRules || [];
-        const baseRule = rules.find((r) => !r.modifierOptionId) || null;
+        const componentBaseByProduct = new Map<string, any>();
+        for (const cr of componentBaseRules) {
+            if (cr.sellingProductId) componentBaseByProduct.set(cr.sellingProductId, cr);
+        }
+
         const ruleByOptionId = new Map<string, any>();
         for (const r of globalOptionRules) {
             if (r.modifierOptionId) ruleByOptionId.set(r.modifierOptionId, r);
@@ -349,7 +466,30 @@ export class ConsumptionEngineService {
                     subtotal: Math.round(subtotal),
                 };
             });
-            const cost = Math.round(items.reduce((s: number, i: any) => s + i.subtotal, 0));
+            const products = (r.products || []).map((rp: any) => {
+                const compRule = componentBaseByProduct.get(rp.componentProductId);
+                const compBaseWeightGrams = compRule?.weightGrams ? Number(compRule.weightGrams) : null;
+                const { unitCost, subtotal } = this.computeComponentProductCost(rp, componentBaseByProduct);
+                const compItemsCount = compRule?.items?.length || 0;
+                return {
+                    id: rp.id,
+                    componentProductId: rp.componentProductId,
+                    name: rp.componentProduct?.name || 'Producto',
+                    category: rp.componentProduct?.category || '',
+                    quantity: Number(rp.quantity) || 1,
+                    weightGrams: rp.weightGrams ? Number(rp.weightGrams) : null,
+                    componentBaseWeightGrams: compBaseWeightGrams,
+                    componentUsesCevicheRule: compRule?.kind === 'BASE_CEVICHE',
+                    componentHasRecipe: !!compRule && (compItemsCount > 0 || compRule.kind === 'BASE_CEVICHE'),
+                    componentItemsCount: compItemsCount,
+                    unitCost: Math.round(unitCost),
+                    subtotal: Math.round(subtotal),
+                };
+            });
+            const cost = Math.round(
+                items.reduce((s: number, i: any) => s + i.subtotal, 0)
+                + products.reduce((s: number, p: any) => s + p.subtotal, 0),
+            );
             return {
                 id: r.id,
                 kind: r.kind,
@@ -361,6 +501,7 @@ export class ConsumptionEngineService {
                 notes: r.notes || '',
                 cost,
                 items,
+                products,
             };
         };
 
@@ -416,6 +557,7 @@ export class ConsumptionEngineService {
                 price: productPrice,
                 imageUrl: product.imageUrl || null,
                 isCevicheCategory: String(product.category || '').toUpperCase().includes('CEVICHE'),
+                isPromoCategory: isPromoCategory(product.category),
             },
             usesCevicheRule: baseRule ? baseRule.kind === 'BASE_CEVICHE' : hasProteinGroup,
             baseRule: formattedBase,
@@ -521,7 +663,14 @@ export class ConsumptionEngineService {
      */
     async upsertBaseRule(
         productId: string,
-        dto: { kind?: string; weightGrams?: number | null; proteinGrams?: number | null; notes?: string; items?: RuleItemInput[] },
+        dto: {
+            kind?: string;
+            weightGrams?: number | null;
+            proteinGrams?: number | null;
+            notes?: string;
+            items?: RuleItemInput[];
+            products?: RuleProductInput[];
+        },
     ) {
         const product = await (this.prisma as any).sellingProduct.findUnique({
             where: { id: productId },
@@ -537,7 +686,10 @@ export class ConsumptionEngineService {
             ? dto.kind
             : (hasProteinGroup ? 'BASE_CEVICHE' : 'BASE');
 
-        const preparedItems = await this.normalizeRuleItems(dto.items || []);
+        const [preparedItems, preparedProducts] = await Promise.all([
+            this.normalizeRuleItems(dto.items || []),
+            this.normalizeRuleProducts(productId, product.category, dto.products || []),
+        ]);
 
         await (this.prisma as any).$transaction(async (tx: any) => {
             const existing = await tx.consumptionRule.findFirst({
@@ -559,6 +711,9 @@ export class ConsumptionEngineService {
             if (ruleId) {
                 await tx.consumptionRule.update({ where: { id: ruleId }, data });
                 await tx.consumptionRuleItem.deleteMany({ where: { ruleId } });
+                if (dto.products !== undefined) {
+                    await tx.consumptionRuleProduct.deleteMany({ where: { ruleId } });
+                }
             } else {
                 const created = await tx.consumptionRule.create({ data });
                 ruleId = created.id;
@@ -567,6 +722,11 @@ export class ConsumptionEngineService {
             if (preparedItems.length > 0) {
                 await tx.consumptionRuleItem.createMany({
                     data: preparedItems.map((i) => ({ ...i, ruleId })),
+                });
+            }
+            if (dto.products !== undefined && preparedProducts.length > 0) {
+                await tx.consumptionRuleProduct.createMany({
+                    data: preparedProducts.map((p) => ({ ...p, ruleId })),
                 });
             }
         });
@@ -589,7 +749,9 @@ export class ConsumptionEngineService {
             multiplier?: number;
             notes?: string;
             items?: RuleItemInput[];
+            products?: RuleProductInput[];
         },
+        productCategory?: string | null,
     ) {
         const channel = String(dto.channel || 'ALL').toUpperCase();
         const kind = String(dto.kind || 'OPTION_ITEMS').toUpperCase();
@@ -601,7 +763,12 @@ export class ConsumptionEngineService {
             return null;
         }
         const multiplier = Math.max(0.1, Number(dto.multiplier) || 1);
-        const preparedItems = await this.normalizeRuleItems(dto.items || []);
+        const [preparedItems, preparedProducts] = await Promise.all([
+            this.normalizeRuleItems(dto.items || []),
+            productId && dto.products !== undefined
+                ? this.normalizeRuleProducts(productId, productCategory, dto.products || [])
+                : Promise.resolve([]),
+        ]);
 
         return (this.prisma as any).$transaction(async (tx: any) => {
             const existing = await tx.consumptionRule.findFirst({
@@ -623,6 +790,9 @@ export class ConsumptionEngineService {
             if (ruleId) {
                 await tx.consumptionRule.update({ where: { id: ruleId }, data });
                 await tx.consumptionRuleItem.deleteMany({ where: { ruleId } });
+                if (dto.products !== undefined) {
+                    await tx.consumptionRuleProduct.deleteMany({ where: { ruleId } });
+                }
             } else {
                 const created = await tx.consumptionRule.create({ data });
                 ruleId = created.id;
@@ -631,6 +801,11 @@ export class ConsumptionEngineService {
             if (preparedItems.length > 0) {
                 await tx.consumptionRuleItem.createMany({
                     data: preparedItems.map((i) => ({ ...i, ruleId })),
+                });
+            }
+            if (dto.products !== undefined && preparedProducts.length > 0) {
+                await tx.consumptionRuleProduct.createMany({
+                    data: preparedProducts.map((p) => ({ ...p, ruleId })),
                 });
             }
 
@@ -655,6 +830,7 @@ export class ConsumptionEngineService {
             multiplier?: number;
             notes?: string;
             items?: RuleItemInput[];
+            products?: RuleProductInput[];
         },
     ) {
         const [product, option] = await Promise.all([
@@ -664,7 +840,7 @@ export class ConsumptionEngineService {
         if (!product) throw new NotFoundException('Producto no encontrado');
         if (!option) throw new NotFoundException('Opción no encontrada');
 
-        await this.saveOptionRule(productId, optionId, dto);
+        await this.saveOptionRule(productId, optionId, dto, product.category);
         return this.getSheet(productId);
     }
 
@@ -845,6 +1021,44 @@ export class ConsumptionEngineService {
         return result;
     }
 
+    private async normalizeRuleProducts(
+        parentProductId: string,
+        parentCategory: string | null | undefined,
+        inputs: RuleProductInput[],
+    ) {
+        if (!Array.isArray(inputs) || inputs.length === 0) return [];
+        if (!isPromoCategory(parentCategory)) {
+            throw new BadRequestException('Solo los productos en Promos pueden incluir otros productos en su receta');
+        }
+        const ids = [...new Set(inputs.map((i) => i.componentProductId).filter(Boolean))];
+        if (ids.includes(parentProductId)) {
+            throw new BadRequestException('Un producto no puede incluirse a sí mismo');
+        }
+        const found = await (this.prisma as any).sellingProduct.findMany({
+            where: { id: { in: ids } },
+            select: { id: true, name: true, category: true },
+        });
+        const byId = new Map<string, any>(found.map((p: any) => [p.id, p]));
+
+        const result: { componentProductId: string; quantity: number; weightGrams: number | null }[] = [];
+        for (const item of inputs) {
+            const comp = byId.get(item.componentProductId);
+            if (!comp) throw new BadRequestException(`Producto incluido no encontrado: ${item.componentProductId}`);
+            if (isPromoCategory(comp.category)) {
+                throw new BadRequestException(`No puedes incluir otra promo ("${comp.name}") dentro de una promo`);
+            }
+            const qty = Number(item.quantity) || 0;
+            if (qty <= 0) continue;
+            const w = item.weightGrams != null && Number(item.weightGrams) > 0 ? Number(item.weightGrams) : null;
+            result.push({
+                componentProductId: comp.id,
+                quantity: qty,
+                weightGrams: w,
+            });
+        }
+        return result;
+    }
+
     private extractSelectedOptionCounts(modifiers: any): Map<string, number> {
         const selectedOptCounts = new Map<string, number>();
         const dynamicSelections = modifiers?.dynamicSelections || [];
@@ -904,6 +1118,13 @@ export class ConsumptionEngineService {
                             inventoryItem: { select: INVENTORY_COST_SELECT },
                         },
                     },
+                    products: {
+                        select: {
+                            componentProductId: true,
+                            quantity: true,
+                            weightGrams: true,
+                        },
+                    },
                 },
             }),
             selectedOptionIds.length
@@ -919,6 +1140,39 @@ export class ConsumptionEngineService {
                 : Promise.resolve([]),
         ]);
 
+        const componentIds = [
+            ...new Set<string>(
+                (rules as any[]).flatMap((r) => (r.products || []).map((rp: any) => rp.componentProductId).filter(Boolean)),
+            ),
+        ];
+        const componentBaseRules = componentIds.length
+            ? await (this.prisma as any).consumptionRule.findMany({
+                  where: { sellingProductId: { in: componentIds }, modifierOptionId: null },
+                  select: {
+                      sellingProductId: true,
+                      kind: true,
+                      channel: true,
+                      weightGrams: true,
+                      proteinGrams: true,
+                      items: {
+                          select: {
+                              quantity: true,
+                              omitIfNoVeggies: true,
+                              inventoryItem: { select: INVENTORY_COST_SELECT },
+                          },
+                      },
+                  },
+              })
+            : [];
+        const componentBaseByProduct = new Map<string, any>();
+        for (const cr of componentBaseRules as any[]) {
+            if (cr.sellingProductId && (cr.channel === channel || cr.channel === 'ALL')) {
+                if (!componentBaseByProduct.has(cr.sellingProductId) || cr.channel === channel) {
+                    componentBaseByProduct.set(cr.sellingProductId, cr);
+                }
+            }
+        }
+
         return this.computeLineConsumption({
             sellingProductId: params.sellingProductId,
             quantity: lineQty,
@@ -926,6 +1180,7 @@ export class ConsumptionEngineService {
             selectedOptCounts,
             rules,
             selectedOptions,
+            componentBaseByProduct,
         });
     }
 
@@ -936,8 +1191,9 @@ export class ConsumptionEngineService {
         selectedOptCounts: Map<string, number>;
         rules: any[];
         selectedOptions: any[];
+        componentBaseByProduct?: Map<string, any>;
     }): ConsumptionResolution {
-        const { sellingProductId, channel, selectedOptCounts, rules, selectedOptions } = params;
+        const { sellingProductId, channel, selectedOptCounts, rules, selectedOptions, componentBaseByProduct } = params;
         const lineQty = Math.max(1, Number(params.quantity) || 1);
         const warnings: string[] = [];
 
@@ -1008,6 +1264,7 @@ export class ConsumptionEngineService {
         };
 
         // 1. Aplicar regla BASE (escalada si hay SIZE_WEIGHT y baseRule.weightGrams)
+        const includedCevicheComponents: { compRule: any; weightGrams: number; compQty: number }[] = [];
         if (baseRule) {
             const baseWeight = Number(baseRule.weightGrams) || 0;
             const scale = (targetWeightGrams && baseWeight > 0) ? (targetWeightGrams / baseWeight) : 1;
@@ -1015,6 +1272,32 @@ export class ConsumptionEngineService {
             for (const ri of baseRule.items || []) {
                 if (noVeggies && ri.omitIfNoVeggies) continue;
                 addAcc(ri.inventoryItem, Number(ri.quantity) * scale * multiplier * lineQty, 'BASE');
+            }
+
+            // 1b. Expandir productos incluidos en promos (heredan la receta individual de cada producto)
+            for (const rp of baseRule.products || []) {
+                const compRule = componentBaseByProduct?.get(rp.componentProductId);
+                const compQty = Math.max(0.01, Number(rp.quantity) || 1);
+                if (!compRule) {
+                    warnings.push('Un producto incluido en esta promo aún no tiene ficha de consumo');
+                    continue;
+                }
+                const compBaseW = Number(compRule.weightGrams) || 0;
+                const targetCompW = Number(rp.weightGrams) || 0;
+                const compScale = targetCompW > 0 && compBaseW > 0 ? targetCompW / compBaseW : 1;
+
+                for (const ri of compRule.items || []) {
+                    if (noVeggies && ri.omitIfNoVeggies) continue;
+                    addAcc(ri.inventoryItem, Number(ri.quantity) * compScale * compQty * multiplier * lineQty, 'BASE');
+                }
+
+                if (compRule.kind === 'BASE_CEVICHE') {
+                    includedCevicheComponents.push({
+                        compRule,
+                        weightGrams: targetCompW || compBaseW || 1000,
+                        compQty,
+                    });
+                }
             }
         }
 
@@ -1026,7 +1309,8 @@ export class ConsumptionEngineService {
 
         const effectiveProteinWeight = targetWeightGrams || (Number(baseRule?.weightGrams) || null);
         const effectiveProteinGrams = targetProteinGrams ?? (baseRule?.proteinGrams ? Number(baseRule.proteinGrams) : null);
-        if (usesCevicheProteinRule && proteinOptions.length > 0 && (effectiveProteinWeight || effectiveProteinGrams)) {
+        const distributedByOwnRule = usesCevicheProteinRule && proteinOptions.length > 0 && Boolean(effectiveProteinWeight || effectiveProteinGrams);
+        if (distributedByOwnRule) {
             const totalProteinG = effectiveProteinGrams ?? this.lookupProteinGrams(effectiveProteinWeight || 1000);
             const withInv = proteinOptions.filter((p: any) => !!p.inventoryItem);
             const withoutInv = proteinOptions.filter((p: any) => !p.inventoryItem);
@@ -1045,16 +1329,56 @@ export class ConsumptionEngineService {
                     }
                 }
             }
+        } else if (includedCevicheComponents.length > 0 && proteinOptions.length > 0) {
+            // Promo con Ceviche incluido (ej: Promo Express = Ceviche 250g + Empanada): distribuye las proteínas elegidas según el peso del ceviche incluido
+            const withInv = proteinOptions.filter((p: any) => !!p.inventoryItem);
+            const withoutInv = proteinOptions.filter((p: any) => !p.inventoryItem);
+            for (const missing of withoutInv) {
+                warnings.push(`Proteína "${missing.name}" sin insumo vinculado en inventario`);
+            }
+            if (withInv.length > 0) {
+                for (const comp of includedCevicheComponents) {
+                    const compBaseW = Number(comp.compRule.weightGrams) || 0;
+                    const compScale = comp.weightGrams > 0 && compBaseW > 0 ? comp.weightGrams / compBaseW : 1;
+                    const totalProteinG = comp.compRule.proteinGrams
+                        ? Number(comp.compRule.proteinGrams) * compScale
+                        : this.lookupProteinGrams(comp.weightGrams);
+                    const weights = this.distributeProteins(withInv, comp.weightGrams, totalProteinG);
+                    for (const [inv, grams] of weights) {
+                        try {
+                            const qtyInUnit = convertToInventoryUnit(grams, 'G', inv.unit);
+                            addAcc(inv, qtyInUnit * comp.compQty * multiplier * lineQty, 'SIZE_PROTEIN');
+                        } catch {
+                            warnings.push(`Proteína "${inv.name}" en unidad ${inv.unit} incompatible con gramos`);
+                        }
+                    }
+                }
+            }
         }
 
-        // 3. Reglas explícitas por opción (packs, extras repetibles, salsas, bebidas, formatos fijos)
+        // 3. Reglas explícitas por opción (packs, extras repetibles, salsas, bebidas, formatos fijos, acompañamientos de promo)
         for (const opt of selectedOptions) {
             const rule = pickOptionRule(opt.id);
-            if (!rule || !(rule.items || []).length) continue;
+            if (!rule) continue;
             const optRepeat = selectedOptCounts.get(opt.id) || 1;
-            for (const ri of rule.items) {
+            for (const ri of rule.items || []) {
                 if (noVeggies && ri.omitIfNoVeggies) continue;
                 addAcc(ri.inventoryItem, Number(ri.quantity) * optRepeat * multiplier * lineQty, 'OPTION');
+            }
+            for (const rp of rule.products || []) {
+                const compRule = componentBaseByProduct?.get(rp.componentProductId);
+                if (!compRule) {
+                    warnings.push(`Producto incluido en opción "${opt.name}" sin ficha de consumo`);
+                    continue;
+                }
+                const compBaseW = Number(compRule.weightGrams) || 0;
+                const targetCompW = Number(rp.weightGrams) || 0;
+                const compScale = targetCompW > 0 && compBaseW > 0 ? targetCompW / compBaseW : 1;
+                const compQty = Math.max(0.01, Number(rp.quantity) || 1);
+                for (const ci of compRule.items || []) {
+                    if (noVeggies && ci.omitIfNoVeggies) continue;
+                    addAcc(ci.inventoryItem, Number(ci.quantity) * compScale * compQty * optRepeat * multiplier * lineQty, 'OPTION');
+                }
             }
         }
 
@@ -1232,6 +1556,13 @@ export class ConsumptionEngineService {
                                   inventoryItem: { select: INVENTORY_COST_SELECT },
                               },
                           },
+                          products: {
+                              select: {
+                                  componentProductId: true,
+                                  quantity: true,
+                                  weightGrams: true,
+                              },
+                          },
                       },
                   }),
                   optionIds.length
@@ -1250,6 +1581,7 @@ export class ConsumptionEngineService {
 
         const rulesByProduct = new Map<string, any[]>();
         const globalRuleByOpt = new Map<string, any[]>();
+        const reportCompIds = new Set<string>();
         for (const rule of allRules as any[]) {
             if (rule.sellingProductId) {
                 const arr = rulesByProduct.get(rule.sellingProductId);
@@ -1259,6 +1591,35 @@ export class ConsumptionEngineService {
                 const arr = globalRuleByOpt.get(rule.modifierOptionId);
                 if (arr) arr.push(rule);
                 else globalRuleByOpt.set(rule.modifierOptionId, [rule]);
+            }
+            for (const rp of rule.products || []) {
+                if (rp.componentProductId) reportCompIds.add(rp.componentProductId);
+            }
+        }
+        const missingCompIds = [...reportCompIds].filter((id) => !rulesByProduct.has(id));
+        const extraCompRules = missingCompIds.length
+            ? await (this.prisma as any).consumptionRule.findMany({
+                  where: { sellingProductId: { in: missingCompIds }, modifierOptionId: null },
+                  select: {
+                      sellingProductId: true,
+                      kind: true,
+                      channel: true,
+                      weightGrams: true,
+                      proteinGrams: true,
+                      items: {
+                          select: {
+                              quantity: true,
+                              omitIfNoVeggies: true,
+                              inventoryItem: { select: INVENTORY_COST_SELECT },
+                          },
+                      },
+                  },
+              })
+            : [];
+        const reportCompBaseByProduct = new Map<string, any>();
+        for (const rule of [...(allRules as any[]), ...(extraCompRules as any[])]) {
+            if (rule.sellingProductId && !rule.modifierOptionId && !reportCompBaseByProduct.has(rule.sellingProductId)) {
+                reportCompBaseByProduct.set(rule.sellingProductId, rule);
             }
         }
         const optionById = new Map<string, any>((allOptions as any[]).map((o) => [o.id, o]));
@@ -1295,6 +1656,7 @@ export class ConsumptionEngineService {
                 selectedOptCounts: line.selectedOptCounts,
                 rules: lineRules,
                 selectedOptions,
+                componentBaseByProduct: reportCompBaseByProduct,
             });
             if (!resolved.hasAnyRule) continue;
             linesWithRule++;

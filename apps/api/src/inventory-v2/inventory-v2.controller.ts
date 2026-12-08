@@ -2,7 +2,7 @@ import { Body, Controller, Delete, Get, Param, Post, Put, Query, UseGuards } fro
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { Roles } from '../auth/roles.decorator';
 import { MANAGER_ROLES } from '../auth/access';
-import { ConsumptionEngineService, RuleItemInput } from './consumption-engine.service';
+import { ConsumptionEngineService, RuleItemInput, RuleProductInput } from './consumption-engine.service';
 import { InventoryAlertsService } from './inventory-alerts.service';
 
 @Controller('inventory-v2')
@@ -29,7 +29,14 @@ export class InventoryV2Controller {
     @Put('sheets/:productId/base')
     upsertBaseRule(
         @Param('productId') productId: string,
-        @Body() body: { kind?: string; weightGrams?: number | null; proteinGrams?: number | null; notes?: string; items?: RuleItemInput[] },
+        @Body() body: {
+            kind?: string;
+            weightGrams?: number | null;
+            proteinGrams?: number | null;
+            notes?: string;
+            items?: RuleItemInput[];
+            products?: RuleProductInput[];
+        },
     ) {
         return this.engine.upsertBaseRule(productId, body);
     }
@@ -46,6 +53,7 @@ export class InventoryV2Controller {
             multiplier?: number;
             notes?: string;
             items?: RuleItemInput[];
+            products?: RuleProductInput[];
         },
     ) {
         return this.engine.upsertOptionRule(productId, optionId, body);

@@ -15,6 +15,7 @@ const CATALOG_MODELS = new Set([
     'InventoryItem',
     'ConsumptionRule',
     'ConsumptionRuleItem',
+    'ConsumptionRuleProduct',
     'InventoryAlertSettings',
 ]);
 

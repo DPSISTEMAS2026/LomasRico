@@ -117,6 +117,8 @@ model SellingProduct {
 
   // Fichas de consumo v2 (por formato / opción / canal)
   consumptionRules ConsumptionRule[]
+  // Promos que incluyen este producto como componente
+  usedInConsumptionRules ConsumptionRuleProduct[] @relation("ConsumptionComponentProduct")
 }
 
 model ProductVariant {
@@ -823,12 +825,30 @@ model ConsumptionRule {
   notes            String?
 
   items            ConsumptionRuleItem[]
+  products         ConsumptionRuleProduct[]
 
   createdAt        DateTime        @default(now())
   updatedAt        DateTime        @updatedAt
 
   @@index([sellingProductId])
   @@index([modifierOptionId])
+}
+
+model ConsumptionRuleProduct {
+  id                 String          @id @default(uuid())
+  ruleId             String
+  rule               ConsumptionRule @relation(fields: [ruleId], references: [id], onDelete: Cascade)
+
+  componentProductId String
+  componentProduct   SellingProduct  @relation("ConsumptionComponentProduct", fields: [componentProductId], references: [id], onDelete: Cascade)
+
+  /// Cantidad de este producto incluido en la promo (ej: 1, 2)
+  quantity           Float           @default(1)
+  /// Peso objetivo opcional si el producto incluido se escala por gramos (ej: 250 para Ceviche 250g)
+  weightGrams        Float?
+
+  @@index([ruleId])
+  @@index([componentProductId])
 }
 
 model ConsumptionRuleItem {
