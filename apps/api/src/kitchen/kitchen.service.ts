@@ -169,6 +169,7 @@ export class KitchenService {
     private kitchenLabel(ticket: any) {
         if (ticket.label) return ticket.label;
         const sale = ticket.sale;
+        if (sale?.shippingData?.scheduledFor) return 'PROGRAMADO';
         if (sale?.table?.number) {
             return sale.guest?.name
                 ? `MESA ${sale.table.number} · ${sale.guest.name}`
@@ -196,11 +197,146 @@ export class KitchenService {
         const courier = pedidosYa?.shippingId
             ? { requested: true, status: pedidosYa.status || null }
             : null;
+        const scheduledFor = shippingData?.scheduledFor ? String(shippingData.scheduledFor) : null;
+        const scheduledLabel = shippingData?.scheduledLabel ? String(shippingData.scheduledLabel) : null;
         return {
             ...ticket,
             label: this.kitchenLabel(ticket),
-            sale: { ...sale, items, customer, courier },
+            sale: { ...sale, items, customer, courier, scheduledFor, scheduledLabel },
         };
+    }
+
+    /** Pedidos web programados pagados que aún no ingresan a Entrantes, ordenados por horario más cercano. */
+    async findScheduled() {
+        const sales = await (this.prisma as any).sale.findMany({
+            where: {
+                channel: 'WEB',
+                status: 'CONFIRMED',
+                paymentStatus: 'APPROVED',
+                kitchenTickets: { none: {} },
+            },
+            orderBy: { createdAt: 'asc' },
+            include: {
+                items: {
+                    include: {
+                        sellingProduct: { select: { id: true, name: true } },
+                        productVariant: { select: { id: true, name: true } },
+                        recipeSnapshot: { select: { resolvedBoM: true } },
+                    },
+                },
+            },
+            take: 120,
+        });
+
+        const scheduledSales = sales
+            .filter((s: any) => !!(s.shippingData as any)?.scheduledFor)
+            .sort((a: any, b: any) => {
+                const ta = new Date(String((a.shippingData as any).scheduledFor)).getTime() || 0;
+                const tb = new Date(String((b.shippingData as any).scheduledFor)).getTime() || 0;
+                return ta - tb;
+            });
+
+        // Cruzar BOM congelado contra stock actual para avisar faltantes de material con anticipación
+        const allInvIds = new Set<string>();
+        const reqBySale = new Map<string, Map<string, { qty: number; name: string; unit: string }>>();
+        for (const s of scheduledSales) {
+            const saleReq = new Map<string, { qty: number; name: string; unit: string }>();
+            for (const item of s.items || []) {
+                const bom = item.recipeSnapshot?.resolvedBoM;
+                if (!Array.isArray(bom)) continue;
+                for (const b of bom) {
+                    const invId = b?.inventoryItemId;
+                    const qty = (Number(b?.quantity) || 0) * Math.max(1, Number(item.quantity) || 1);
+                    if (!invId || !(qty > 0)) continue;
+                    allInvIds.add(invId);
+                    const prev = saleReq.get(invId);
+                    saleReq.set(invId, {
+                        qty: (prev?.qty || 0) + qty,
+                        name: String(b?.name || prev?.name || 'Insumo'),
+                        unit: String(b?.unit || prev?.unit || ''),
+                    });
+                }
+            }
+            reqBySale.set(s.id, saleReq);
+        }
+
+        const invMap = new Map<string, { name: string; currentStock: number; unit: string }>();
+        if (allInvIds.size > 0) {
+            const invRows = await (this.prisma as any).inventoryItem.findMany({
+                where: { id: { in: [...allInvIds] } },
+                select: { id: true, name: true, currentStock: true, unit: true },
+            });
+            for (const row of invRows) {
+                invMap.set(row.id, {
+                    name: row.name,
+                    currentStock: Number(row.currentStock) || 0,
+                    unit: String(row.unit || ''),
+                });
+            }
+        }
+
+        return scheduledSales.map((s: any) => {
+            const ship = (s.shippingData || {}) as Record<string, any>;
+            const contact = ship.contact || null;
+            const saleReq = reqBySale.get(s.id) || new Map();
+            const materialWarnings: { name: string; required: number; available: number; unit: string }[] = [];
+            for (const [invId, req] of saleReq.entries()) {
+                const inv = invMap.get(invId);
+                if (!inv) continue;
+                let requiredInInvUnit = req.qty;
+                const reqUnit = req.unit.toUpperCase();
+                const invUnit = inv.unit.toUpperCase();
+                if ((reqUnit === 'G' || reqUnit === 'ML') && (invUnit === 'KG' || invUnit === 'LT')) {
+                    requiredInInvUnit = req.qty / 1000;
+                }
+                if (inv.currentStock < requiredInInvUnit) {
+                    materialWarnings.push({
+                        name: inv.name,
+                        required: Number(requiredInInvUnit.toFixed(3)),
+                        available: Number(inv.currentStock.toFixed(3)),
+                        unit: inv.unit,
+                    });
+                }
+            }
+
+            return {
+                saleId: s.id,
+                code: s.code,
+                createdAt: s.createdAt,
+                total: Number(s.total || 0),
+                fulfillmentType: s.fulfillmentType,
+                scheduledFor: String(ship.scheduledFor),
+                scheduledLabel: String(ship.scheduledLabel || ''),
+                address: ship.address ? String(ship.address) : null,
+                apartment: ship.apartment ? String(ship.apartment) : null,
+                deliveryInstructions: ship.deliveryInstructions ? String(ship.deliveryInstructions) : null,
+                customer: contact?.name || contact?.phone
+                    ? { name: String(contact.name || ''), phone: String(contact.phone || '') }
+                    : null,
+                note: s.note || null,
+                items: (s.items || []).map((item: any) => ({
+                    id: item.id,
+                    quantity: item.quantity,
+                    modifiers: item.modifiers,
+                    sellingProduct: item.sellingProduct,
+                    productVariant: item.productVariant,
+                })),
+                materialWarnings,
+            };
+        });
+    }
+
+    /** Permite pasar manualmente un pedido programado a Entrantes antes de la hora. */
+    async releaseScheduled(saleId: string) {
+        const sale = await (this.prisma as any).sale.findUnique({
+            where: { id: saleId },
+            select: { id: true, code: true, status: true, paymentStatus: true },
+        });
+        if (!sale) throw new NotFoundException('Pedido programado no encontrado');
+        if (sale.status === 'CANCELLED') throw new BadRequestException('El pedido está anulado');
+        if (sale.paymentStatus !== 'APPROVED') throw new BadRequestException('El pedido aún no está pagado');
+        const ticket = await this.createTicket(sale.id);
+        return { ok: true, ticketId: ticket.id, code: sale.code };
     }
 
     async requestPedidosYa(ticketId: string) {
@@ -368,8 +504,14 @@ export class KitchenService {
             await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${saleId}), 0)`;
             const existing = await tx.kitchenTicket.findFirst({ where: { saleId } });
             if (existing) return existing;
+            const sale = await tx.sale.findUnique({ where: { id: saleId }, select: { shippingData: true } });
+            const isScheduled = !!(sale?.shippingData as any)?.scheduledFor;
             return tx.kitchenTicket.create({
-                data: { saleId, status: TicketStatus.WAITING },
+                data: {
+                    saleId,
+                    status: TicketStatus.WAITING,
+                    ...(isScheduled ? { label: 'PROGRAMADO' } : {}),
+                },
             });
         });
     }
@@ -536,6 +678,7 @@ export class KitchenService {
         <h1>LO MAS RICO</h1>
         <div class="doc">${isAccount ? 'Cuenta interna' : 'Comanda cocina'}</div>
         <div class="order">${channel}</div>
+        ${sale.scheduledLabel ? `<div style="font-size:13px;font-weight:900;margin-top:3px;">${escapeHtml(sale.scheduledLabel)}</div>` : ''}
         ${guestName ? `<div style="font-size:14px;font-weight:bold;margin-top:3px;">${guestName}</div>` : ''}
         ${ticket.batchNumber ? `<div style="font-size:11px;font-weight:700;margin-top:2px;">Tanda ${ticket.batchNumber}</div>` : ''}
         <div class="code">#${String(orderCode).replace(/^#+/, '')}</div>

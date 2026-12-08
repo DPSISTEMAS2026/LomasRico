@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Product } from '../../types';
 import { CLOUDINARY_CARD, cloudinaryTransform, productDisplayPrice } from '@lomasrico/shared-types';
 import { Plus, AlertTriangle } from 'lucide-react';
+import { FALLBACK_PRODUCT_IMAGE, resolveProductImage } from '../../lib/productImage';
 
 interface ProductCardProps {
     product: Product;
@@ -11,16 +12,14 @@ interface ProductCardProps {
 }
 
 export const ProductCard = ({ product, onAdd }: ProductCardProps) => {
-    // We use the imageUrl from the catalog which now points to the real filename
-    const displayImage = cloudinaryTransform(product.imageUrl || '/assets/Logo Restaurante.png', CLOUDINARY_CARD);
+    const imgInfo = resolveProductImage(product.imageUrl);
+    const displayImage = imgInfo.isFallback ? imgInfo.src : cloudinaryTransform(imgInfo.src, CLOUDINARY_CARD);
     const { price: displayPrice, isStartingFrom } = productDisplayPrice(product);
     const isOutOfStock = product.available === false;
     const isLowStock = product.available !== false && product.maxQuantity != null && product.maxQuantity > 0 && product.maxQuantity <= 5;
 
-    // Check if product has a dynamic video from DB, or legacy local video
-    const legacyVideoNames = ['Ceviche LoMASRico 350g', 'Ceviche LoMASRico 500g', 'Ceviche LoMASRico 750g'];
-    const hasVideo = !isOutOfStock && (!!product.hoverVideoUrl || legacyVideoNames.includes(product.name));
-    const videoSrc = product.hoverVideoUrl || `/assets/videos/${product.name}.mp4`;
+    const hasVideo = !isOutOfStock && !!product.hoverVideoUrl;
+    const videoSrc = product.hoverVideoUrl || '';
     
     const videoRef = useRef<HTMLVideoElement>(null);
     const descRef = useRef<HTMLParagraphElement>(null);
@@ -68,13 +67,14 @@ export const ProductCard = ({ product, onAdd }: ProductCardProps) => {
                     alt={product.name}
                     loading="lazy"
                     decoding="async"
-                    className={`w-full h-full object-cover transition-transform duration-1000 ${isOutOfStock ? '' : 'group-hover:scale-110'} ${hasVideo ? 'group-hover:opacity-0' : ''}`}
+                    className={imgInfo.isFallback
+                        ? 'w-full h-full object-contain p-8 opacity-25'
+                        : `w-full h-full object-cover transition-transform duration-1000 ${isOutOfStock ? '' : 'group-hover:scale-110'} ${hasVideo ? 'group-hover:opacity-0' : ''}`}
                     onError={(e) => {
                         const target = e.target as HTMLImageElement;
-                        // Silently fallback to logo if images fail
                         if (!target.src.includes('Logo')) {
-                            target.src = '/assets/Logo Restaurante.png';
-                            target.className = "w-full h-full object-contain p-8 opacity-20";
+                            target.src = FALLBACK_PRODUCT_IMAGE;
+                            target.className = 'w-full h-full object-contain p-8 opacity-20';
                         }
                     }}
                 />

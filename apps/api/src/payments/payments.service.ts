@@ -17,17 +17,63 @@ import { findOpenCashierShift } from '../shifts/shift-routing';
 const PAYMENT_LABEL: Record<string, string> = { MERCADO_PAGO: 'Mercado Pago', TUU: 'TUU' };
 
 const PENDING_TTL_MS = 24 * 60 * 60_000;
+const SCHEDULED_RELEASE_BEFORE_MS = 60 * 60_000; // 1 hora antes entra a Entrantes
 
 @Injectable()
 export class PaymentsService implements OnModuleInit, OnModuleDestroy {
     private expiryTimer?: NodeJS.Timeout;
+    private scheduledTimer?: NodeJS.Timeout;
+    private bootReleaseTimer?: NodeJS.Timeout;
 
     onModuleInit() {
         this.expiryTimer = setInterval(() => void this.expireUnpaidWebOrders(), 30 * 60_000);
+        this.scheduledTimer = setInterval(() => void this.releaseDueScheduledOrders(), 60_000);
+        this.bootReleaseTimer = setTimeout(() => void this.releaseDueScheduledOrders(), 5_000);
     }
 
     onModuleDestroy() {
         if (this.expiryTimer) clearInterval(this.expiryTimer);
+        if (this.scheduledTimer) clearInterval(this.scheduledTimer);
+        if (this.bootReleaseTimer) clearTimeout(this.bootReleaseTimer);
+    }
+
+    private isScheduledForLater(shippingData: any, nowMs = Date.now()): boolean {
+        const raw = shippingData?.scheduledFor;
+        if (!raw) return false;
+        const ts = new Date(String(raw)).getTime();
+        if (Number.isNaN(ts)) return false;
+        return ts - nowMs > SCHEDULED_RELEASE_BEFORE_MS;
+    }
+
+    /** Libera a Entrantes (Cocina) los pedidos programados pagados que estén a <= 1 hora de su horario. */
+    async releaseDueScheduledOrders(): Promise<number> {
+        try {
+            const candidates = await this.prisma.sale.findMany({
+                where: {
+                    channel: 'WEB',
+                    status: 'CONFIRMED',
+                    paymentStatus: 'APPROVED',
+                    kitchenTickets: { none: {} },
+                },
+                select: { id: true, code: true, shippingData: true },
+                take: 100,
+            });
+            const cutoff = Date.now() + SCHEDULED_RELEASE_BEFORE_MS;
+            let released = 0;
+            for (const sale of candidates) {
+                const raw = (sale.shippingData as any)?.scheduledFor;
+                if (!raw) continue;
+                const ts = new Date(String(raw)).getTime();
+                if (Number.isNaN(ts) || ts > cutoff) continue;
+                await this.kitchenService.createTicket(sale.id);
+                released += 1;
+                this.logger.log(`Pedido programado ${sale.code} liberado a Entrantes (Cocina)`);
+            }
+            return released;
+        } catch (err: any) {
+            this.logger.error(`Error liberando pedidos programados: ${err?.message}`);
+            return 0;
+        }
     }
 
     /** Pedidos web que nunca se pagaron: se anulan para no ensuciar reportes ni la lista de pedidos. */
@@ -312,7 +358,9 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
         });
 
         if (sale?.status === 'CONFIRMED' && sale.paymentStatus === 'APPROVED') {
-            await this.kitchenService.createTicket(orderId);
+            if (!this.isScheduledForLater(sale.shippingData)) {
+                await this.kitchenService.createTicket(orderId);
+            }
             // Reintento seguro: si el correo no salió en el primer approve, se intenta de nuevo.
             await this.sendConfirmation(orderId);
             return;
@@ -493,8 +541,10 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
         const confirmedOk = typeof confirmed === 'object' ? confirmed.confirmed : confirmed;
         const deductedIds = typeof confirmed === 'object' ? confirmed.deductedIds : [];
 
+        const scheduledLater = this.isScheduledForLater(sale.shippingData);
+
         if (!confirmedOk) {
-            await this.kitchenService.createTicket(orderId);
+            if (!scheduledLater) await this.kitchenService.createTicket(orderId);
             await this.sendConfirmation(orderId);
             return;
         }
@@ -504,11 +554,13 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
             void this.inventoryAlerts.notifyLowStockIfNeeded(deductedIds);
         }
 
-        // 3. Enviar a cocina
-        await this.kitchenService.createTicket(orderId);
+        // 3. Enviar a cocina (si es programado para > 1 hora, queda en Programados hasta 1 hora antes)
+        if (!scheduledLater) {
+            await this.kitchenService.createTicket(orderId);
+        }
 
         // 4. Confirmar despacho fuera de la transacción (llamada HTTP externa)
-        if (sale.shippingData && (sale.shippingData as any).estimateId) {
+        if (!scheduledLater && sale.shippingData && (sale.shippingData as any).estimateId) {
             try {
                 await this.shippingService.confirmDelivery((sale.shippingData as any).estimateId);
             } catch (e) {
@@ -517,7 +569,11 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
         }
 
         await this.sendConfirmation(orderId);
-        this.logger.log(`Order ${orderId} fully confirmed and sent to kitchen.`);
+        this.logger.log(
+            scheduledLater
+                ? `Scheduled order ${orderId} confirmed (${(sale.shippingData as any)?.scheduledLabel || (sale.shippingData as any)?.scheduledFor}); awaiting kitchen release.`
+                : `Order ${orderId} fully confirmed and sent to kitchen.`,
+        );
     }
 
     /** Reenvío manual (dueño) o tras confirmación forzada. */

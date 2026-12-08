@@ -29,6 +29,16 @@ export class KitchenController {
         return this.kitchenService.findAllActive();
     }
 
+    @Get('scheduled')
+    findScheduled() {
+        return this.kitchenService.findScheduled();
+    }
+
+    @Post('scheduled/:saleId/release')
+    releaseScheduled(@Param('saleId') saleId: string) {
+        return this.kitchenService.releaseScheduled(saleId);
+    }
+
     @Get('history')
     findHistory(@Query('q') q?: string) {
         return this.kitchenService.findHistory(q);

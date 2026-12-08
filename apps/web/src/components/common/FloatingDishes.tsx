@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import { CLOUDINARY_CARD, cloudinaryTransform, isShowcasePlate } from '@lomasrico/shared-types';
 import { API_URL } from '../../services/api';
+import { resolveProductImage } from '../../lib/productImage';
 
 type Ball = {
     id: number;
@@ -160,11 +161,11 @@ export default function FloatingDishes({ cardRef }: { cardRef?: RefObject<HTMLDi
                 const res = await fetch(`${API_URL}/products/active?channel=web`);
                 const data = res.ok ? await res.json() : [];
                 const all = Array.isArray(data) ? data : [];
-                const plates = all.filter((p: { category?: string; name?: string; imageUrl?: string }) =>
-                    isShowcasePlate(p.category, p.name) && typeof p.imageUrl === 'string' && p.imageUrl.length > 4,
-                );
-                const excluded = all.filter((p: { category?: string; name?: string }) => !isShowcasePlate(p.category, p.name));
-                const urls = [...new Set(plates.map((p: { imageUrl: string }) => cloudinaryTransform(p.imageUrl, CLOUDINARY_CARD)))];
+                const plates = all.filter((p: { category?: string; name?: string; imageUrl?: string }) => {
+                    if (!isShowcasePlate(p.category, p.name)) return false;
+                    return !resolveProductImage(p.imageUrl).isFallback;
+                });
+                const urls = [...new Set(plates.map((p: { imageUrl: string }) => cloudinaryTransform(resolveProductImage(p.imageUrl).src, CLOUDINARY_CARD)))];
                 fromApi = urls.length;
                 if (urls.length >= 4) photosRef.current = urls;
             } catch {

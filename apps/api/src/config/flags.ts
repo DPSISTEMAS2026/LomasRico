@@ -210,3 +210,62 @@ export function storeStatus(now = new Date(), webHoursOverride?: string | null) 
     days,
   };
 }
+
+const MIN_SCHEDULE_LEAD_MS = 65 * 60_000;
+const MAX_SCHEDULE_DAYS = 60;
+
+export function formatChileScheduled(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const datePart = d.toLocaleDateString('es-CL', {
+    day: '2-digit',
+    month: '2-digit',
+    timeZone: 'America/Santiago',
+  });
+  const timePart = d.toLocaleTimeString('es-CL', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+    timeZone: 'America/Santiago',
+  });
+  return `${datePart} ${timePart}`;
+}
+
+export function validateScheduledDateTime(
+  rawIso: string,
+  webHoursOverride?: string | null,
+  now = new Date(),
+): { ok: true; iso: string; label: string } | { ok: false; message: string } {
+  const target = new Date(String(rawIso || '').trim());
+  if (Number.isNaN(target.getTime())) {
+    return { ok: false, message: 'Fecha u hora programada inválida.' };
+  }
+  const diffMs = target.getTime() - now.getTime();
+  if (diffMs < MIN_SCHEDULE_LEAD_MS) {
+    return { ok: false, message: 'Programa tu pedido con al menos 1 hora y 15 minutos de anticipación.' };
+  }
+  if (diffMs > MAX_SCHEDULE_DAYS * 24 * 60 * 60_000) {
+    return { ok: false, message: `Puedes programar hasta con ${MAX_SCHEDULE_DAYS} días de anticipación.` };
+  }
+
+  const schedule = parseSchedule(webHoursOverride);
+  const { day, current } = chileClock(target);
+  const slot = schedule.find((s) => s.days.includes(day));
+  if (!slot || slot.closed || !slot.opensAt || !slot.closesAt) {
+    const dayName = WEEK_DAYS.find((d) => d.day === day)?.label || 'ese día';
+    return { ok: false, message: `No atendemos los días ${dayName}. Elige otra fecha.` };
+  }
+
+  const start = toMin(slot.opensAt);
+  const end = toMin(slot.closesAt);
+  const inside = start <= end ? current >= start && current <= end : current >= start || current <= end;
+  if (!inside) {
+    return {
+      ok: false,
+      message: `Para ese día recibimos pedidos programados entre ${slot.opensAt} y ${slot.closesAt}.`,
+    };
+  }
+
+  const iso = target.toISOString();
+  return { ok: true, iso, label: formatChileScheduled(iso) };
+}

@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback, useRef } from 'react';
 import {
-    ChefHat, AlertCircle, Package, Truck, Flame, RefreshCw, Zap, History, Search, Printer, Receipt, ShieldAlert, X
+    ChefHat, AlertCircle, Package, Truck, Flame, RefreshCw, Zap, History, Search, Printer, Receipt, ShieldAlert, X, CalendarClock, AlertTriangle, ArrowRight
 } from 'lucide-react';
 import { useAuth } from '../../../context/AuthContext';
 import { API_URL } from '../../../services/api';
@@ -10,11 +10,11 @@ import { authFetch } from '../../../services/authFetch';
 import { TicketCard } from '../../../components/kitchen/TicketCard';
 import { ApprovalModal, type Approval } from '../../../components/common/ApprovalModal';
 import type { KitchenTicket, KitchenStatus } from '@lomasrico/shared-types';
-import { saleLineTitle } from '@lomasrico/shared-types';
+import { formatModifierPrintLines, saleLineTitle } from '@lomasrico/shared-types';
 
 // ─── Tab configuration ──────────────────────────────
 type WorkTab = 'WAITING' | 'PREPARING' | 'READY';
-type TabKey = WorkTab | 'HISTORY';
+type TabKey = WorkTab | 'SCHEDULED' | 'HISTORY';
 
 interface TabConfig {
     label: string;
@@ -60,6 +60,9 @@ export default function KitchenPage() {
     const [history, setHistory] = useState<any[]>([]);
     const [historyQ, setHistoryQ] = useState('');
     const [historyLoading, setHistoryLoading] = useState(false);
+    const [scheduled, setScheduled] = useState<any[]>([]);
+    const [scheduledLoading, setScheduledLoading] = useState(false);
+    const [releasingId, setReleasingId] = useState<string | null>(null);
     const [expandedRecipes, setExpandedRecipes] = useState<Set<string>>(new Set());
     const [approval, setApproval] = useState<
         | { kind: 'cancel'; ticketId: string; summary: string }
@@ -276,6 +279,20 @@ export default function KitchenPage() {
         }
     }, [openPrintHtml]);
 
+    const loadScheduled = useCallback(async (showSpinner = false) => {
+        if (showSpinner) setScheduledLoading(true);
+        try {
+            const res = await authFetch(`${API_URL}/kitchen/scheduled`, { cache: 'no-store' });
+            if (!res.ok) return;
+            const data = await res.json();
+            setScheduled(Array.isArray(data) ? data : []);
+        } catch {
+            /* mantener lista previa ante corte momentáneo */
+        } finally {
+            if (showSpinner) setScheduledLoading(false);
+        }
+    }, []);
+
     const loadTickets = useCallback(async (): Promise<boolean> => {
         if (inFlight.current) return false;
         inFlight.current = true;
@@ -289,12 +306,15 @@ export default function KitchenPage() {
                 const freshIds = fresh.map((t: any) => t.id as string);
                 if (freshIds.length > 0) {
                     playNotificationSound();
-                    // Auto-imprimir tanto WAITING (POS/Web/Móvil) como PREPARING (Salón/Mesas)
+                    // Auto-imprimir tanto WAITING (POS/Web/Móvil/Programado) como PREPARING (Salón/Mesas)
                     enqueueAutoPrint(
                         fresh
                             .filter((t: any) => t.status === 'WAITING' || t.status === 'PREPARING')
                             .map((t: any) => t.id as string),
                     );
+                    if (fresh.some((t: any) => t.label === 'PROGRAMADO' || t.sale?.scheduledFor)) {
+                        void loadScheduled(false);
+                    }
                 }
             }
             prevTicketIds.current = ids;
@@ -311,7 +331,7 @@ export default function KitchenPage() {
             inFlight.current = false;
             setLoading(false);
         }
-    }, [playNotificationSound, enqueueAutoPrint]);
+    }, [playNotificationSound, enqueueAutoPrint, loadScheduled]);
 
     const loadIfChanged = useCallback(async () => {
         try {
@@ -437,6 +457,24 @@ export default function KitchenPage() {
     };
     const toggleRecipe = (key: string) => setExpandedRecipes(prev => { const n = new Set(prev); n.has(key) ? n.delete(key) : n.add(key); return n; });
 
+    const releaseScheduled = async (row: any) => {
+        if (releasingId) return;
+        const ok = window.confirm(`¿Pasar el pedido programado ${row.code} a Entrantes ahora mismo?`);
+        if (!ok) return;
+        setReleasingId(row.saleId);
+        try {
+            const res = await authFetch(`${API_URL}/kitchen/scheduled/${row.saleId}/release`, { method: 'POST' });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data?.message || 'No se pudo pasar a Entrantes');
+            await Promise.all([loadTickets(), loadScheduled(false)]);
+            setActiveTab('WAITING');
+        } catch (err) {
+            alert(err instanceof Error ? err.message : 'No se pudo pasar a Entrantes');
+        } finally {
+            setReleasingId(null);
+        }
+    };
+
     const loadHistory = useCallback(async (q = '') => {
         setHistoryLoading(true);
         try {
@@ -454,7 +492,14 @@ export default function KitchenPage() {
 
     useEffect(() => {
         if (activeTab === 'HISTORY') void loadHistory('');
-    }, [activeTab, loadHistory]);
+        if (activeTab === 'SCHEDULED') void loadScheduled(true);
+    }, [activeTab, loadHistory, loadScheduled]);
+
+    useEffect(() => {
+        void loadScheduled(false);
+        const schedTimer = setInterval(() => { void loadScheduled(false); }, 60_000);
+        return () => clearInterval(schedTimer);
+    }, [loadScheduled]);
 
     useEffect(() => {
         const measure = () => {
@@ -470,8 +515,8 @@ export default function KitchenPage() {
     const preparingTickets = tickets.filter(t => t.status === 'PREPARING');
     const readyTickets = tickets.filter(t => t.status === 'READY');
     const byTab: Record<WorkTab, KitchenTicket[]> = { WAITING: waitingTickets, PREPARING: preparingTickets, READY: readyTickets };
-    const current = activeTab === 'HISTORY' ? [] : byTab[activeTab];
-    const cfg = activeTab === 'HISTORY' ? null : TAB_CFG[activeTab];
+    const current = activeTab === 'HISTORY' || activeTab === 'SCHEDULED' ? [] : byTab[activeTab];
+    const cfg = activeTab === 'HISTORY' || activeTab === 'SCHEDULED' ? null : TAB_CFG[activeTab];
 
     if (loading) return (
         <div className="flex-1 flex flex-col items-center justify-center min-h-[60vh]">
@@ -524,11 +569,12 @@ export default function KitchenPage() {
                 </div>
 
                 <div className="flex items-center gap-2 mb-2">
-                    <div ref={tabBarRef} className="grid grid-cols-4 gap-1 p-1 bg-slate-100 rounded-2xl flex-1 min-w-0">
+                    <div ref={tabBarRef} className="grid grid-cols-5 gap-1 p-1 bg-slate-100 rounded-2xl flex-1 min-w-0">
                         {([
                             { key: 'WAITING' as TabKey, short: 'Entrada', full: TAB_CFG.WAITING.label, Icon: TAB_CFG.WAITING.icon, count: waitingTickets.length, on: 'bg-orange-500 text-white', off: TAB_CFG.WAITING.badge },
                             { key: 'PREPARING' as TabKey, short: 'Prep', full: TAB_CFG.PREPARING.label, Icon: TAB_CFG.PREPARING.icon, count: preparingTickets.length, on: 'bg-blue-500 text-white', off: TAB_CFG.PREPARING.badge },
                             { key: 'READY' as TabKey, short: 'Listos', full: TAB_CFG.READY.label, Icon: TAB_CFG.READY.icon, count: readyTickets.length, on: 'bg-green-500 text-white', off: TAB_CFG.READY.badge },
+                            { key: 'SCHEDULED' as TabKey, short: 'Prog', full: 'Programados', Icon: CalendarClock, count: scheduled.length, on: 'bg-amber-500 text-white', off: 'bg-amber-100 text-amber-800' },
                             { key: 'HISTORY' as TabKey, short: 'Hist', full: 'Historial', Icon: History, count: null, on: 'bg-slate-900 text-white', off: 'bg-white text-slate-800' },
                         ]).map((t) => {
                             const active = activeTab === t.key;
@@ -540,13 +586,13 @@ export default function KitchenPage() {
                                     onClick={() => {
                                         setActiveTab(t.key);
                                     }}
-                                    className={`min-w-0 flex flex-col md:flex-row items-center justify-center gap-0.5 md:gap-1.5 py-2 px-1 rounded-xl font-black uppercase italic tracking-tight transition-all ${active ? t.on : 'text-slate-800'}`}
+                                    className={`relative min-w-0 flex flex-col md:flex-row items-center justify-center gap-0.5 md:gap-1.5 py-2 px-1 rounded-xl font-black uppercase italic tracking-tight transition-all ${active ? t.on : 'text-slate-800'}`}
                                 >
                                     <Icon size={15} />
-                                    <span className="text-[9px] leading-none md:hidden">{t.short}</span>
+                                    <span className="text-[9px] leading-none md:hidden truncate max-w-full">{t.short}</span>
                                     <span className="hidden md:inline text-xs">{t.full}</span>
-                                    {t.count != null && (
-                                        <span className={`min-w-[18px] h-[18px] px-1 flex items-center justify-center rounded-full text-[9px] font-black ${active ? 'bg-white/25 text-white' : t.off}`}>
+                                    {t.count != null && t.count > 0 && (
+                                        <span className={`absolute top-1 right-1 md:static min-w-[16px] h-[16px] md:min-w-[18px] md:h-[18px] px-1 flex items-center justify-center rounded-full text-[8px] md:text-[9px] font-black ${active ? 'bg-white/25 text-white' : t.off}`}>
                                             {t.count}
                                         </span>
                                     )}
@@ -554,7 +600,15 @@ export default function KitchenPage() {
                             );
                         })}
                     </div>
-                    <button onClick={() => activeTab === 'HISTORY' ? loadHistory() : loadTickets()} className="p-2.5 rounded-xl bg-slate-100 text-slate-800 hover:text-slate-700 shrink-0" title="Actualizar">
+                    <button
+                        onClick={() => {
+                            if (activeTab === 'HISTORY') void loadHistory(historyQ);
+                            else if (activeTab === 'SCHEDULED') void loadScheduled(true);
+                            else void loadTickets();
+                        }}
+                        className="p-2.5 rounded-xl bg-slate-100 text-slate-800 hover:text-slate-700 shrink-0"
+                        title="Actualizar"
+                    >
                         <RefreshCw size={16} />
                     </button>
                 </div>
@@ -562,7 +616,99 @@ export default function KitchenPage() {
 
             {/* Orders Grid */}
             <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-4 md:px-6 py-4 md:py-6">
-                {activeTab === 'HISTORY' ? (
+                {activeTab === 'SCHEDULED' ? (
+                    <div className="space-y-4">
+                        <p className="text-[10px] font-bold uppercase tracking-widest text-slate-800">
+                            Pedidos pagados programados · entran automáticamente a Entrantes 1 hora antes
+                        </p>
+                        {scheduledLoading ? (
+                            <p className="text-center py-16 font-black uppercase italic text-slate-800">Cargando programados...</p>
+                        ) : scheduled.length === 0 ? (
+                            <div className="flex flex-col items-center justify-center min-h-[35vh] bg-white rounded-3xl border-2 border-dashed border-slate-200 p-8 text-center">
+                                <CalendarClock size={52} className="text-slate-200 mb-4" />
+                                <p className="text-lg font-black text-slate-800 uppercase italic">Sin pedidos programados</p>
+                            </div>
+                        ) : (
+                            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-4">
+                                {scheduled.map((row) => {
+                                    const dt = new Date(row.scheduledFor);
+                                    const whenLabel = Number.isNaN(dt.getTime())
+                                        ? row.scheduledLabel
+                                        : `${dt.toLocaleDateString('es-CL', { weekday: 'short', day: '2-digit', month: '2-digit', timeZone: 'America/Santiago' })} · ${dt.toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'America/Santiago' })}`;
+                                    const aptDisplay = row.apartment
+                                        ? (/^(depto|dpto|dept|of\.?|oficina|piso|torre)\b/i.test(row.apartment) ? row.apartment : `Depto ${row.apartment}`)
+                                        : '';
+                                    const warnings: { name: string; required: number; available: number; unit: string }[] = row.materialWarnings || [];
+                                    return (
+                                        <div key={row.saleId} className="bg-white rounded-3xl p-5 border border-slate-100 shadow-sm relative overflow-hidden flex flex-col gap-3">
+                                            <div className="absolute top-0 left-0 w-1.5 h-full bg-amber-500" />
+                                            <div className="flex items-start justify-between gap-2 pl-2">
+                                                <div>
+                                                    <h3 className="text-xl font-black italic uppercase text-slate-900">{row.code}</h3>
+                                                    <p className="text-xs font-black uppercase text-amber-700 mt-0.5">{whenLabel}</p>
+                                                </div>
+                                                <span className="px-2.5 py-1 rounded-full text-[9px] font-black uppercase tracking-wider bg-amber-100 text-amber-900 border border-amber-300 shrink-0">
+                                                    PROGRAMADO
+                                                </span>
+                                            </div>
+                                            {row.customer && (
+                                                <div className="text-xs font-bold text-slate-900 pl-2">
+                                                    {row.customer.name}{row.customer.phone ? ` · ${row.customer.phone}` : ''}
+                                                </div>
+                                            )}
+                                            <div className="text-xs font-bold text-slate-700 bg-slate-50 rounded-xl px-3 py-2 ml-2">
+                                                {row.fulfillmentType === 'DELIVERY' ? (
+                                                    <>
+                                                        <span className="font-black uppercase text-slate-900">Despacho: </span>
+                                                        {row.address}{aptDisplay ? ` · ${aptDisplay}` : ''}
+                                                        {row.deliveryInstructions ? <div className="text-[11px] text-slate-600 mt-0.5">Ref: {row.deliveryInstructions}</div> : null}
+                                                    </>
+                                                ) : (
+                                                    <span className="font-black uppercase text-slate-900">Retiro en local</span>
+                                                )}
+                                            </div>
+                                            <div className="space-y-2 border-t border-slate-100 pt-2 pl-2 flex-1">
+                                                {(row.items || []).map((item: any) => {
+                                                    const modLines = formatModifierPrintLines(item.modifiers);
+                                                    return (
+                                                        <div key={item.id} className="text-xs">
+                                                            <p className="font-black uppercase italic text-slate-900">
+                                                                {saleLineTitle(item.sellingProduct?.name || 'Producto', item.quantity, item.modifiers)}
+                                                            </p>
+                                                            {modLines.length > 0 && (
+                                                                <p className="text-[10px] font-bold text-slate-600 mt-0.5">{modLines.join(' · ')}</p>
+                                                            )}
+                                                        </div>
+                                                    );
+                                                })}
+                                            </div>
+                                            {warnings.length > 0 && (
+                                                <div className="bg-red-50 border border-red-200 rounded-2xl p-3 space-y-1">
+                                                    <p className="text-[10px] font-black uppercase tracking-wider text-red-700 flex items-center gap-1.5">
+                                                        <AlertTriangle size={13} /> Revisar stock de insumos
+                                                    </p>
+                                                    {warnings.map((w, idx) => (
+                                                        <p key={idx} className="text-[11px] font-bold text-red-800">
+                                                            {w.name}: necesita {w.required} {w.unit} (hoy hay {w.available} {w.unit})
+                                                        </p>
+                                                    ))}
+                                                </div>
+                                            )}
+                                            <button
+                                                type="button"
+                                                disabled={releasingId === row.saleId}
+                                                onClick={() => void releaseScheduled(row)}
+                                                className="w-full py-3 rounded-2xl bg-slate-900 hover:bg-orange-500 text-white font-black uppercase italic text-xs tracking-wider flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
+                                            >
+                                                {releasingId === row.saleId ? 'Pasando…' : <>Pasar a Entrantes <ArrowRight size={14} /></>}
+                                            </button>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        )}
+                    </div>
+                ) : activeTab === 'HISTORY' ? (
                     <div className="space-y-4">
                         <form
                             onSubmit={(e) => { e.preventDefault(); void loadHistory(historyQ); }}

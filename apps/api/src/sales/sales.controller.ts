@@ -7,6 +7,7 @@ import { Roles } from '../auth/roles.decorator';
 import { AuditService } from '../audit/audit.service';
 import { PrismaService } from '../database/prisma.service';
 import { StoreSettingsService, WEB_DELIVERY_PAUSED_MESSAGE } from '../store-settings/store-settings.service';
+import { validateScheduledDateTime } from '../config/flags';
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
@@ -74,20 +75,41 @@ export class SalesController {
         if (!(await this.store.isWebOrdersEnabled())) {
             throw new ForbiddenException('Los pedidos web aún no están disponibles');
         }
-        const hours = await this.store.getStatus();
-        if (!hours.open) {
-            throw new ForbiddenException(
-                hours.closedToday
-                    ? 'Hoy no estamos recibiendo pedidos web'
-                    : `Estamos cerrados. Recibimos pedidos de ${hours.opensAt} a ${hours.closesAt}`,
-            );
-        }
         const body = createSaleDto as any;
+        const rawScheduledFor = String(body.scheduledFor || body.shippingData?.scheduledFor || '').trim();
+        let scheduled: { iso: string; label: string } | null = null;
+        if (rawScheduledFor) {
+            const webHours = await this.store.getWebHours();
+            const check = validateScheduledDateTime(rawScheduledFor, webHours);
+            if (!check.ok) {
+                throw new BadRequestException(check.message);
+            }
+            scheduled = { iso: check.iso, label: check.label };
+        } else {
+            const hours = await this.store.getStatus();
+            if (!hours.open) {
+                throw new ForbiddenException(
+                    hours.closedToday
+                        ? 'Hoy no estamos recibiendo pedidos web'
+                        : `Estamos cerrados. Recibimos pedidos de ${hours.opensAt} a ${hours.closesAt}`,
+                );
+            }
+        }
         const contact = webContact(body.contact);
         const address = String(body.shippingData?.address || '').trim().slice(0, 200);
         if (address && !(await this.store.isWebDeliveryEnabled())) {
             throw new ForbiddenException(WEB_DELIVERY_PAUSED_MESSAGE);
         }
+        const rawPropType = String(body.shippingData?.propertyType || 'HOUSE').trim().toUpperCase();
+        const propertyType: 'HOUSE' | 'APARTMENT' = rawPropType === 'APARTMENT' ? 'APARTMENT' : 'HOUSE';
+        const apartment = String(body.shippingData?.apartment || '').trim().replace(/\s+/g, ' ').slice(0, 60);
+        const deliveryInstructions = String(body.shippingData?.deliveryInstructions || '').trim().replace(/\s+/g, ' ').slice(0, 140);
+        if (address && propertyType === 'APARTMENT' && !apartment) {
+            throw new BadRequestException('Ingresa el número de departamento');
+        }
+        const aptDisplay = apartment
+            ? (/^(depto|dpto|dept|of\.?|oficina|piso|torre)\b/i.test(apartment) ? apartment : `Depto ${apartment}`)
+            : '';
         const note = String(body.note || '').trim().slice(0, 200);
         const promotionCode = String(body.promotionCode || '').trim().toUpperCase().slice(0, 40) || undefined;
         return this.salesService.create({
@@ -97,11 +119,24 @@ export class SalesController {
             fulfillmentType: address ? 'DELIVERY' : 'TAKEAWAY',
             promotionCode,
             shippingData: address
-                ? { address, coordinates: body.shippingData?.coordinates, contact }
-                : { contact },
+                ? {
+                    address,
+                    coordinates: body.shippingData?.coordinates,
+                    propertyType,
+                    ...(apartment ? { apartment } : {}),
+                    ...(deliveryInstructions ? { deliveryInstructions } : {}),
+                    ...(scheduled ? { scheduledFor: scheduled.iso, scheduledLabel: scheduled.label } : {}),
+                    contact,
+                }
+                : {
+                    contact,
+                    ...(scheduled ? { scheduledFor: scheduled.iso, scheduledLabel: scheduled.label } : {}),
+                },
             note: [
+                scheduled ? `PROGRAMADO: ${scheduled.label}` : '',
                 `Cliente: ${contact.name} · ${contact.phone}`,
-                address ? `Despacho: ${address}` : 'Retiro en local',
+                address ? `Despacho: ${address}${aptDisplay ? ` · ${aptDisplay}` : ''}` : 'Retiro en local',
+                address && deliveryInstructions ? `Ref: ${deliveryInstructions}` : '',
                 promotionCode ? `Cupón: ${promotionCode}` : '',
                 note,
             ].filter(Boolean).join('\n'),

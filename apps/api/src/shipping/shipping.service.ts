@@ -259,6 +259,13 @@ export class ShippingService {
             }));
             if (!items.length) items.push({ type: 'STANDARD', description: 'Pedido', quantity: 1, value: 1000, volume: 1, weight: 1 });
 
+            const rawApt = String(ship.apartment || '').trim();
+            const aptText = rawApt
+                ? (/^(depto|dpto|dept|of\.?|oficina|piso|torre)\b/i.test(rawApt) ? rawApt : `Depto ${rawApt}`)
+                : '';
+            const extraInstructions = String(ship.deliveryInstructions || '').trim();
+            const dropInstructions = [aptText, extraInstructions].filter(Boolean).join(' · ');
+
             const shippingBody = {
                 referenceId: String(sale.code || sale.id),
                 isTest: false,
@@ -279,10 +286,12 @@ export class ShippingService {
                     {
                         type: 'DROP_OFF',
                         addressStreet: address.slice(0, 140),
+                        ...(aptText ? { addressAdditional: aptText.slice(0, 100) } : {}),
                         city: 'Concepción',
                         ...(Number.isFinite(dropLat) && Number.isFinite(dropLng) ? { latitude: dropLat, longitude: dropLng } : {}),
                         phone,
                         name: String(ship.contact?.name || 'Cliente').slice(0, 60),
+                        ...(dropInstructions ? { instructions: dropInstructions.slice(0, 200) } : {}),
                     },
                 ],
             };

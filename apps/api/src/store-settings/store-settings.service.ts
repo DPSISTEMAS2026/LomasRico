@@ -68,6 +68,11 @@ export class StoreSettingsService implements OnModuleInit {
     return c.webDeliveryEnabled;
   }
 
+  async getWebHours(): Promise<string | null> {
+    const c = await this.cached();
+    return c.webHours;
+  }
+
   async getStatus(now = new Date()) {
     const c = await this.cached();
     const hours = storeStatus(now, c.webHours);

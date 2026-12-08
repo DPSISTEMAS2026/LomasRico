@@ -127,14 +127,18 @@ export function TicketCard({ ticket, cfg, expandedRecipes, toggleRecipe, onActio
     const guestName = (sale as any).guest?.name;
     const customer = (sale as any).customer as { name: string; phone: string } | null | undefined;
     const isTable = !!(sale.table?.number || ticket.label?.startsWith('MESA'));
+    const isScheduled = ticket.label === 'PROGRAMADO' || !!(sale as any).scheduledFor;
+    const scheduledLabel = (sale as any).scheduledLabel as string | null | undefined;
     const noteLines = (sale.note || '').split('\n').filter((line: string) => line && !(customer && line.startsWith('Cliente:')));
     const showPedidosYa = ticket.status === 'WAITING' && sale.channel === 'WEB' && sale.fulfillmentType === 'DELIVERY' && !!onPedidosYa;
     const courierAsked = !!(sale as { courier?: { requested?: boolean } }).courier?.requested;
-    const platformLabel = ticket.label
-        || (sale.table?.number ? `MESA ${sale.table.number}` : null)
-        || (sale.fulfillmentType === 'TAKEAWAY' ? 'RETIRO' : null)
-        || (sale.channel === 'WEB' ? 'WEB' : null)
-        || (isUber ? 'UBER' : isPedidosYa ? 'PEDIDOS YA' : sale.channel);
+    const platformLabel = isScheduled
+        ? 'PROGRAMADO'
+        : (ticket.label
+            || (sale.table?.number ? `MESA ${sale.table.number}` : null)
+            || (sale.fulfillmentType === 'TAKEAWAY' ? 'RETIRO' : null)
+            || (sale.channel === 'WEB' ? 'WEB' : null)
+            || (isUber ? 'UBER' : isPedidosYa ? 'PEDIDOS YA' : sale.channel));
 
     return (
         <div className={`bg-white rounded-3xl p-5 shadow-sm hover:shadow-xl transition-all duration-300 border group relative overflow-hidden flex flex-col ${
@@ -156,8 +160,11 @@ export function TicketCard({ ticket, cfg, expandedRecipes, toggleRecipe, onActio
                 </div>
                 <div className="flex flex-col items-end gap-1">
                     <span className={`px-2.5 py-1 rounded-full text-[8px] font-black uppercase tracking-wider ${
-                        isUber ? 'bg-green-100 text-green-800' : isPedidosYa ? 'bg-red-100 text-red-800' : isTable ? 'bg-orange-100 text-orange-800' : sale.channel === 'POS' ? 'bg-slate-100 text-slate-700' : 'bg-purple-100 text-purple-700'
+                        isScheduled ? 'bg-amber-100 text-amber-900 border border-amber-300' : isUber ? 'bg-green-100 text-green-800' : isPedidosYa ? 'bg-red-100 text-red-800' : isTable ? 'bg-orange-100 text-orange-800' : sale.channel === 'POS' ? 'bg-slate-100 text-slate-700' : 'bg-purple-100 text-purple-700'
                     }`}>{platformLabel}</span>
+                    {isScheduled && scheduledLabel ? (
+                        <span className="px-2 py-0.5 rounded-full text-[8px] font-black uppercase bg-slate-900 text-white">{scheduledLabel}</span>
+                    ) : null}
                     {ticket.batchNumber ? (
                         <span className="px-2 py-0.5 rounded-full text-[8px] font-black uppercase bg-slate-100 text-slate-800">Tanda {ticket.batchNumber}</span>
                     ) : null}

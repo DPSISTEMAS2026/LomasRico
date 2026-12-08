@@ -40,15 +40,36 @@ ${body}
 </td></tr></table></td></tr></table></body></html>`;
 }
 
+function formatApartment(raw: unknown): string {
+    const apt = String(raw || '').trim();
+    if (!apt) return '';
+    return /^(depto|dpto|dept|of\.?|oficina|piso|torre)\b/i.test(apt) ? apt : `Depto ${apt}`;
+}
+
+function formatScheduledEs(iso: unknown): string {
+    if (!iso) return '';
+    const d = new Date(String(iso));
+    if (Number.isNaN(d.getTime())) return '';
+    const weekday = d.toLocaleDateString('es-CL', { weekday: 'long', day: '2-digit', month: '2-digit', timeZone: 'America/Santiago' });
+    const time = d.toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'America/Santiago' });
+    return `${weekday} a las ${time}`;
+}
+
 export function orderConfirmationHtml(sale: any, name?: string) {
     const shipping = sale.shippingData || {};
+    const apt = formatApartment(shipping.apartment);
+    const addressLine = [shipping.address, apt].filter(Boolean).join(' · ');
     const delivery = sale.fulfillmentType === 'DELIVERY'
-        ? `Despacho a ${esc(shipping.address)}${Number(shipping.cost) > 0 ? ` (${money(shipping.cost)})` : ''}`
+        ? `Despacho a ${esc(addressLine)}${Number(shipping.cost) > 0 ? ` (${money(shipping.cost)})` : ''}`
         : 'Retiro en el local';
+    const scheduledText = formatScheduledEs(shipping.scheduledFor);
+    const statusLine = scheduledText
+        ? `Recibimos el pago. Tu pedido quedó <strong>programado para el ${esc(scheduledText)}</strong>.`
+        : 'Recibimos el pago y ya está en cocina.';
     return shell(`
 <p style="margin:0 0 8px 0;font-size:15px;">Hola${name ? `, ${esc(name)}` : ''}:</p>
 <p style="margin:0 0 8px 0;font-size:15px;">Tu pedido <strong>${esc(sale.code)}</strong> está confirmado.</p>
-<p style="margin:0 0 20px 0;font-size:15px;">Recibimos el pago y ya está en cocina.</p>
+<p style="margin:0 0 20px 0;font-size:15px;">${statusLine}</p>
 <table width="100%" cellpadding="0" cellspacing="0" style="border-top:1px solid #e5e7eb;border-bottom:1px solid #e5e7eb;margin-bottom:16px;">${rows(sale)}</table>
 <p style="margin:0 0 8px 0;font-size:14px;">${delivery}</p>
 <p style="margin:0;font-size:18px;font-weight:900;">Total pagado: ${money(sale.total)}</p>`);

@@ -13,9 +13,105 @@ import { initMercadoPago, Wallet } from '@mercadopago/sdk-react';
 import { cleanModifierLabel, CLOUDINARY_THUMB, cloudinaryTransform, LOCATION, packChoiceFromModifiers, saleLineTitle } from '@lomasrico/shared-types';
 import { quietError } from '../../lib/quietLog';
 import { rememberPurchase, trackMeta } from '../../lib/metaPixel';
+import { FALLBACK_PRODUCT_IMAGE, resolveProductImage } from '../../lib/productImage';
 
 const INSTAGRAM_URL = 'https://www.instagram.com/cevichelomasrico/';
 const INSTAGRAM_HANDLE = '@cevichelomasrico';
+const CHILE_TZ = 'America/Santiago';
+const SCHEDULE_LEAD_MIN = 70;
+const SCHEDULE_MAX_DAYS = 60;
+
+function chileTodayYmd(): string {
+    return new Intl.DateTimeFormat('en-CA', { timeZone: CHILE_TZ }).format(new Date());
+}
+
+function addDaysYmd(ymd: string, days: number): string {
+    const [y, m, d] = ymd.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, (m || 1) - 1, (d || 1) + days, 12, 0, 0));
+    return dt.toISOString().slice(0, 10);
+}
+
+function weekdayOfYmd(ymd: string): number {
+    const [y, m, d] = ymd.split('-').map(Number);
+    return new Date(Date.UTC(y, (m || 1) - 1, d || 1, 12, 0, 0)).getUTCDay();
+}
+
+/** Convierte YYYY-MM-DD + HH:MM en hora de Chile (America/Santiago) a ISO UTC respetando cambio de hora. */
+function buildChileIso(ymd: string, hhmm: string): string | null {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd) || !/^\d{2}:\d{2}$/.test(hhmm)) return null;
+    const [y, m, d] = ymd.split('-').map(Number);
+    const [hh, mm] = hhmm.split(':').map(Number);
+    // Probar con UTC-3 y ajustar por diferencia exacta en America/Santiago
+    let guess = Date.UTC(y, m - 1, d, hh + 3, mm, 0);
+    for (let i = 0; i < 2; i++) {
+        const parts = new Intl.DateTimeFormat('en-GB', {
+            timeZone: CHILE_TZ,
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+            hourCycle: 'h23',
+        }).formatToParts(new Date(guess));
+        const get = (t: string) => Number(parts.find((p) => p.type === t)?.value || 0);
+        const shownUtc = Date.UTC(get('year'), get('month') - 1, get('day'), get('hour'), get('minute'), 0);
+        const wantUtc = Date.UTC(y, m - 1, d, hh, mm, 0);
+        const diff = wantUtc - shownUtc;
+        if (diff === 0) break;
+        guess += diff;
+    }
+    return new Date(guess).toISOString();
+}
+
+function parseHhmmToMin(hhmm: string): number {
+    const [h, m] = hhmm.split(':').map(Number);
+    return (h || 0) * 60 + (m || 0);
+}
+
+function minToHhmm(total: number): string {
+    const h = Math.floor(total / 60) % 24;
+    const m = total % 60;
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
+function buildScheduleSlotsForDate(
+    ymd: string,
+    days?: StoreStatus['days'],
+): { closedDay: boolean; slots: string[]; opensAt?: string; closesAt?: string } {
+    if (!ymd) return { closedDay: false, slots: [] };
+    const wd = weekdayOfYmd(ymd);
+    const dayCfg = Array.isArray(days) ? days.find((d) => d.day === wd) : undefined;
+    if (dayCfg && dayCfg.enabled === false) {
+        return { closedDay: true, slots: [] };
+    }
+    const opensAt = dayCfg?.opensAt || '11:30';
+    const closesAt = dayCfg?.closesAt || '22:00';
+    const start = parseHhmmToMin(opensAt);
+    const end = parseHhmmToMin(closesAt);
+    const minTs = Date.now() + SCHEDULE_LEAD_MIN * 60_000;
+    const slots: string[] = [];
+    for (let m = start; m <= end; m += 30) {
+        const hhmm = minToHhmm(m);
+        const iso = buildChileIso(ymd, hhmm);
+        if (!iso) continue;
+        if (new Date(iso).getTime() >= minTs) {
+            slots.push(hhmm);
+        }
+    }
+    return { closedDay: false, slots, opensAt, closesAt };
+}
+
+function findFirstAvailableSchedule(days?: StoreStatus['days']): { date: string; time: string } {
+    const today = chileTodayYmd();
+    for (let offset = 0; offset <= 14; offset++) {
+        const ymd = addDaysYmd(today, offset);
+        const res = buildScheduleSlotsForDate(ymd, days);
+        if (!res.closedDay && res.slots.length > 0) {
+            return { date: ymd, time: res.slots[0] };
+        }
+    }
+    return { date: today, time: '' };
+}
 
 interface Props {
     isOpen: boolean;
@@ -37,6 +133,12 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
     const dineIn = !!tableSession;
 
     const [address, setAddress] = useState('');
+    const [propertyType, setPropertyType] = useState<'HOUSE' | 'APARTMENT'>('HOUSE');
+    const [apartment, setApartment] = useState('');
+    const [deliveryInstructions, setDeliveryInstructions] = useState('');
+    const [scheduleEnabled, setScheduleEnabled] = useState(false);
+    const [scheduleDate, setScheduleDate] = useState('');
+    const [scheduleTime, setScheduleTime] = useState('');
     const [savedAddresses, setSavedAddresses] = useState<any[]>([]);
     const [selectedAddressId, setSelectedAddressId] = useState<string | null>(null);
     const [showNewAddressInput, setShowNewAddressInput] = useState(false);
@@ -66,6 +168,25 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
     const closed = !dineIn && !!store && (!store.open || !store.ordersEnabled);
     const closedByHours = closed && !!store?.ordersEnabled;
     const closedByOwner = closed && store && !store.ordersEnabled;
+    const effectiveClosed = !dineIn && !!store && (!store.ordersEnabled || (!store.open && !scheduleEnabled));
+    const scheduleSlotsInfo = buildScheduleSlotsForDate(scheduleDate, store?.days);
+    const scheduledIso = scheduleEnabled && scheduleDate && scheduleTime ? buildChileIso(scheduleDate, scheduleTime) : null;
+
+    const enableScheduling = (daysOverride?: StoreStatus['days']) => {
+        setScheduleEnabled(true);
+        const first = findFirstAvailableSchedule(daysOverride ?? store?.days);
+        setScheduleDate((prev) => {
+            if (prev) {
+                const check = buildScheduleSlotsForDate(prev, daysOverride ?? store?.days);
+                if (!check.closedDay && check.slots.length > 0) {
+                    setScheduleTime((t) => (check.slots.includes(t) ? t : check.slots[0]));
+                    return prev;
+                }
+            }
+            setScheduleTime(first.time);
+            return first.date;
+        });
+    };
 
     useEffect(() => {
         if (!isOpen || dineIn || items.length === 0) return;
@@ -385,12 +506,20 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
 
     // Create preference and show Wallet Brick
     const handlePreparePayment = async () => {
-        if (closed) {
+        if (effectiveClosed) {
             setShowClosedPopup(true);
             return;
         }
         if (deliveryType === 'delivery' && !address) {
             setErrorMsg('Ingresa una dirección válida');
+            return;
+        }
+        if (deliveryType === 'delivery' && propertyType === 'APARTMENT' && !apartment.trim()) {
+            setErrorMsg('Ingresa el número de departamento');
+            return;
+        }
+        if (scheduleEnabled && (!scheduledIso || !scheduleSlotsInfo.slots.includes(scheduleTime))) {
+            setErrorMsg('Elige una fecha y hora válida para programar tu pedido');
             return;
         }
         if (contact.name.trim().length < 2 || contact.phone.replace(/\D/g, '').length < 8 || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(contact.email.trim())) {
@@ -412,9 +541,13 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
             const sale = await createSale(items, {
                 contact,
                 promotionCode: appliedPromo?.code,
+                scheduledFor: scheduledIso || undefined,
                 shippingData: deliveryType === 'delivery' ? {
                     address: address,
-                    coordinates: coordinates
+                    coordinates: coordinates,
+                    propertyType,
+                    ...(propertyType === 'APARTMENT' ? { apartment: apartment.trim() } : {}),
+                    ...(deliveryInstructions.trim() ? { deliveryInstructions: deliveryInstructions.trim() } : {}),
                 } : undefined
             });
 
@@ -501,18 +634,24 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
                             items.map((item) => (
                                 <div key={item.tempId} className="flex gap-4 p-4 rounded-2xl bg-slate-50 border border-slate-100 items-start group hover:border-slate-200 transition-colors">
                                     <div className="w-16 h-16 rounded-xl bg-white flex items-center justify-center shadow-sm overflow-hidden shrink-0 relative">
-                                        <img
-                                            src={cloudinaryTransform(item.imageUrl || '/assets/Logo Restaurante.png', CLOUDINARY_THUMB)}
-                                            onError={(e) => {
-                                                const target = e.currentTarget;
-                                                if (!target.src.includes('Logo')) {
-                                                    target.src = '/assets/Logo Restaurante.png';
-                                                    target.className = "w-full h-full object-contain p-2 opacity-20";
-                                                }
-                                            }}
-                                            className="w-full h-full object-cover"
-                                            alt={item.name}
-                                        />
+                                        {(() => {
+                                            const imgInfo = resolveProductImage(item.imageUrl);
+                                            const thumbSrc = imgInfo.isFallback ? imgInfo.src : cloudinaryTransform(imgInfo.src, CLOUDINARY_THUMB);
+                                            return (
+                                                <img
+                                                    src={thumbSrc}
+                                                    onError={(e) => {
+                                                        const target = e.currentTarget;
+                                                        if (!target.src.includes('Logo')) {
+                                                            target.src = FALLBACK_PRODUCT_IMAGE;
+                                                            target.className = 'w-full h-full object-contain p-2 opacity-20';
+                                                        }
+                                                    }}
+                                                    className={imgInfo.isFallback ? 'w-full h-full object-contain p-2 opacity-25' : 'w-full h-full object-cover'}
+                                                    alt={item.name}
+                                                />
+                                            );
+                                        })()}
                                     </div>
                                     <div className="flex-1 min-w-0">
                                         <div className="flex justify-between items-start">
@@ -840,7 +979,121 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
                                 {shippingHint}
                             </div>
                         )}
+
+                        {/* Tipo de domicilio: Casa vs Departamento (obligatorio Nº depto para PedidosYa Envíos) */}
+                        <div className="bg-white p-4 rounded-2xl border border-slate-200 space-y-2.5">
+                            <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-xl">
+                                <button
+                                    type="button"
+                                    onClick={() => { setPropertyType('HOUSE'); setApartment(''); }}
+                                    className={`py-2 rounded-lg text-[11px] font-black uppercase tracking-wider transition-all ${propertyType === 'HOUSE'
+                                        ? 'bg-white text-slate-900 shadow-sm'
+                                        : 'text-slate-600 hover:text-slate-900'}`}
+                                >
+                                    Casa
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setPropertyType('APARTMENT')}
+                                    className={`py-2 rounded-lg text-[11px] font-black uppercase tracking-wider transition-all ${propertyType === 'APARTMENT'
+                                        ? 'bg-[#f2642e] text-white shadow-sm'
+                                        : 'text-slate-600 hover:text-slate-900'}`}
+                                >
+                                    Departamento
+                                </button>
+                            </div>
+                            {propertyType === 'APARTMENT' && (
+                                <input
+                                    value={apartment}
+                                    onChange={(e) => setApartment(e.target.value)}
+                                    placeholder="Nº de departamento / piso / torre *"
+                                    maxLength={60}
+                                    className="w-full bg-slate-50 rounded-xl px-4 py-3 text-sm font-bold text-slate-900 outline-none border border-orange-200 focus:ring-2 focus:ring-[#f2642e]"
+                                />
+                            )}
+                            <input
+                                value={deliveryInstructions}
+                                onChange={(e) => setDeliveryInstructions(e.target.value)}
+                                placeholder="Indicaciones (opcional, ej: conserjería)"
+                                maxLength={140}
+                                className="w-full bg-slate-50 rounded-xl px-4 py-2.5 text-xs font-bold text-slate-900 outline-none focus:ring-2 focus:ring-[#f2642e]"
+                            />
+                        </div>
                     </div>}
+
+                    {/* Programar pedido */}
+                    {!closedByOwner && (
+                        <div className="bg-white p-4 rounded-2xl border border-slate-200 space-y-3">
+                            <label className="flex items-center justify-between gap-3 cursor-pointer select-none">
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                    <Clock size={16} className="text-[#f2642e] shrink-0" />
+                                    <span className="font-black text-xs uppercase text-slate-900 tracking-wide">Programar pedido</span>
+                                </div>
+                                <input
+                                    type="checkbox"
+                                    checked={scheduleEnabled}
+                                    onChange={(e) => {
+                                        if (e.target.checked) enableScheduling();
+                                        else {
+                                            setScheduleEnabled(false);
+                                            setScheduleDate('');
+                                            setScheduleTime('');
+                                        }
+                                    }}
+                                    className="w-5 h-5 accent-[#f2642e] shrink-0"
+                                />
+                            </label>
+                            {scheduleEnabled && (
+                                <div className="space-y-2.5 pt-2.5 border-t border-slate-100">
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                        <div className="min-w-0">
+                                            <label className="block text-[10px] font-black uppercase tracking-wider text-slate-700 mb-1">Fecha</label>
+                                            <input
+                                                type="date"
+                                                min={chileTodayYmd()}
+                                                max={addDaysYmd(chileTodayYmd(), SCHEDULE_MAX_DAYS)}
+                                                value={scheduleDate}
+                                                onChange={(e) => {
+                                                    const nextDate = e.target.value;
+                                                    setScheduleDate(nextDate);
+                                                    const info = buildScheduleSlotsForDate(nextDate, store?.days);
+                                                    setScheduleTime(info.slots[0] || '');
+                                                }}
+                                                className="w-full min-w-0 bg-slate-50 rounded-xl px-3.5 py-3 text-sm font-bold text-slate-900 outline-none border border-slate-200 focus:border-[#f2642e]"
+                                            />
+                                        </div>
+                                        <div className="min-w-0">
+                                            <label className="block text-[10px] font-black uppercase tracking-wider text-slate-700 mb-1">Hora</label>
+                                            <select
+                                                value={scheduleTime}
+                                                onChange={(e) => setScheduleTime(e.target.value)}
+                                                disabled={scheduleSlotsInfo.closedDay || scheduleSlotsInfo.slots.length === 0}
+                                                className="w-full min-w-0 bg-slate-50 rounded-xl px-3.5 py-3 text-sm font-bold text-slate-900 outline-none border border-slate-200 focus:border-[#f2642e] disabled:opacity-50"
+                                            >
+                                                {scheduleSlotsInfo.slots.length === 0 ? (
+                                                    <option value="">Sin horas disponibles</option>
+                                                ) : (
+                                                    scheduleSlotsInfo.slots.map((slot) => (
+                                                        <option key={slot} value={slot}>{slot}</option>
+                                                    ))
+                                                )}
+                                            </select>
+                                        </div>
+                                    </div>
+                                    {scheduleSlotsInfo.closedDay && (
+                                        <p className="text-[11px] font-bold text-orange-600">
+                                            Ese día no atendemos. Elige otra fecha.
+                                        </p>
+                                    )}
+                                    {!scheduleSlotsInfo.closedDay && scheduleDate && scheduleSlotsInfo.slots.length === 0 && (
+                                        <p className="text-[11px] font-bold text-orange-600">
+                                            No quedan horarios disponibles para esta fecha (mínimo 1 h 15 min de anticipación). Prueba con mañana.
+                                        </p>
+                                    )}
+                                </div>
+                            )}
+                        </div>
+                    )}
 
                     {/* Pickup info */}
                     {deliveryType === 'pickup' && (
@@ -967,19 +1220,19 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
 
                         {!preferenceId ? (
                             <button
-                                onClick={closed ? () => setShowClosedPopup(true) : handlePreparePayment}
-                                disabled={!closed && (!canPay || loading || items.length === 0)}
-                                className={`w-full py-5 rounded-2xl font-black text-base uppercase tracking-widest shadow-2xl transition-all flex items-center justify-center gap-3 relative overflow-hidden group ${!closed && canPay && items.length > 0
+                                onClick={closedByOwner ? () => setShowClosedPopup(true) : closedByHours && !scheduleEnabled ? () => enableScheduling() : handlePreparePayment}
+                                disabled={!effectiveClosed && (!canPay || loading || items.length === 0 || (scheduleEnabled && !scheduledIso))}
+                                className={`w-full py-5 rounded-2xl font-black text-base uppercase tracking-widest shadow-2xl transition-all flex items-center justify-center gap-3 relative overflow-hidden group ${!effectiveClosed && canPay && items.length > 0 && (!scheduleEnabled || !!scheduledIso)
                                     ? USES_MERCADO_PAGO
                                         ? 'bg-[#009EE3] text-white hover:bg-[#0089C7] hover:scale-[1.02] shadow-blue-200'
                                         : 'bg-[#f2642e] text-white hover:bg-[#d9551f] hover:scale-[1.02] shadow-orange-200'
-                                    : closed
+                                    : effectiveClosed
                                         ? 'bg-slate-900 text-white hover:bg-slate-800'
                                         : 'bg-slate-200 text-slate-900 cursor-not-allowed'
                                     }`}
                             >
-                                {closed ? (
-                                    <span className="italic">No estamos atendiendo</span>
+                                {effectiveClosed ? (
+                                    <span className="italic">{closedByHours ? 'Programar pedido' : 'No estamos atendiendo'}</span>
                                 ) : loading ? (
                                     <Loader2 className="animate-spin" size={20} />
                                 ) : (
@@ -1068,10 +1321,24 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
                         <Instagram size={18} />
                         {INSTAGRAM_HANDLE}
                     </a>
+                    {closedByHours && (
+                        <button
+                            type="button"
+                            onClick={() => {
+                                enableScheduling();
+                                setShowClosedPopup(false);
+                            }}
+                            className="w-full py-4 rounded-2xl bg-[#f2642e] text-white font-black uppercase italic tracking-tight hover:bg-[#d9551f] transition-colors"
+                        >
+                            Programar pedido
+                        </button>
+                    )}
                     <button
                         type="button"
                         onClick={() => { setShowClosedPopup(false); onClose(); }}
-                        className="w-full py-4 rounded-2xl bg-[#f2642e] text-white font-black uppercase italic tracking-tight hover:bg-[#d9551f] transition-colors"
+                        className={`w-full py-4 rounded-2xl font-black uppercase italic tracking-tight transition-colors ${closedByHours
+                            ? 'bg-slate-100 text-slate-900 hover:bg-slate-200'
+                            : 'bg-[#f2642e] text-white hover:bg-[#d9551f]'}`}
                     >
                         Entendido
                     </button>

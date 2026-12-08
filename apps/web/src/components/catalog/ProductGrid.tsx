@@ -8,6 +8,7 @@ import { useCart } from '../../context/CartContext';
 import { PROTEINS, VEGGIES, categoryRole, MENU_ROLE_LABEL, webSectionKey, groupProductsByWebSection, filterModifiersForChannel, CLOUDINARY_CARD, cloudinaryTransform } from '@lomasrico/shared-types';
 import { useTableSession } from '../../context/TableSessionContext';
 import { API_URL } from '../../services/api';
+import { resolveProductImage } from '../../lib/productImage';
 
 
 
@@ -17,7 +18,9 @@ function photosForIds(products: Product[], ids: Set<string>) {
     const urls: string[] = [];
     for (const product of products) {
         if (!ids.has(product.id)) continue;
-        const url = product.imageUrl ? cloudinaryTransform(product.imageUrl, CLOUDINARY_CARD) : '';
+        const resolved = resolveProductImage(product.imageUrl);
+        if (resolved.isFallback) continue;
+        const url = cloudinaryTransform(resolved.src, CLOUDINARY_CARD);
         if (url && url.length > 4 && !urls.includes(url)) urls.push(url);
         if (urls.length >= 8) break;
     }

@@ -118,6 +118,7 @@ export type StoreStatus = {
     ordersEnabled: boolean;
     deliveryEnabled?: boolean;
     schedule?: { label: string; opensAt: string; closesAt: string; closed?: boolean }[];
+    days?: { day: number; label: string; short: string; enabled: boolean; opensAt: string; closesAt: string }[];
 };
 
 export async function getStoreStatus(): Promise<StoreStatus | null> {
@@ -240,7 +241,7 @@ export async function validatePromotionCode(params: {
     return data;
 }
 
-export async function createSale(items: any[], options: { channel?: string, status?: string, userId?: string, shippingData?: any, promotionCode?: string, contact?: { name: string, phone: string, email: string, marketing?: boolean } } = {}) {
+export async function createSale(items: any[], options: { channel?: string, status?: string, userId?: string, shippingData?: any, scheduledFor?: string, promotionCode?: string, contact?: { name: string, phone: string, email: string, marketing?: boolean } } = {}) {
     const payload = {
         channel: options.channel || 'WEB',
         items: items.map(i => ({
