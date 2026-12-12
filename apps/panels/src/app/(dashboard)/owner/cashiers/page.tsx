@@ -568,9 +568,11 @@ export default function CashiersManagementPage() {
                                 adminSalesTotal?: number;
                                 adminSalesBySeller?: { id: string; name: string; count: number; total: number; byMethod: Record<string, number> }[];
                             } | undefined;
-                            const systemValue = shift.systemAmount != null
-                                ? Number(shift.systemAmount)
-                                : Number(summary?.expectedCash ?? shift.startAmount ?? 0);
+                            const systemValue = summary?.expectedCash != null
+                                ? Number(summary.expectedCash)
+                                : shift.systemAmount != null
+                                    ? Number(shift.systemAmount)
+                                    : Number(shift.startAmount ?? 0);
                             const diff = !isOpen && shift.endAmount != null ? Number(shift.endAmount) - systemValue : 0;
                             const methodRows = Object.entries(summary?.byMethod || {}).filter(([, v]) => Number(v) !== 0);
                             const salesCount = summary?.salesCount ?? (shift.transactions || []).filter((t: any) => t.type === 'SALE_INCOME').length;
