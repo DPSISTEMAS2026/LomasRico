@@ -356,8 +356,8 @@ export default function CashiersManagementPage() {
             )}
 
             {/* Header */}
-            <header className="flex flex-col lg:flex-row justify-between items-center md:items-start lg:items-end gap-6 px-1">
-                <div className="w-full pl-14 lg:pl-0 text-right lg:text-left">
+            <header className="flex flex-col lg:flex-row justify-between items-center md:items-start lg:items-end gap-4 px-1">
+                <div className="w-full lg:flex-1 min-w-0 pl-14 lg:pl-0 text-right lg:text-left">
                     <h1 className="text-3xl md:text-5xl font-black italic tracking-tighter uppercase leading-none text-slate-900">
                         ADMIN <span className="text-orange-500">PRO</span>
                     </h1>
@@ -365,16 +365,16 @@ export default function CashiersManagementPage() {
                         Control de Equipo · Arqueos de Caja
                     </p>
                 </div>
-                <div className="flex bg-slate-100 rounded-2xl md:rounded-[2rem] p-1.5 w-full md:w-auto overflow-x-auto no-scrollbar scroll-smooth">
+                <div className="flex shrink-0 bg-slate-100 rounded-2xl md:rounded-[2rem] p-1.5 w-full md:w-auto overflow-x-auto no-scrollbar scroll-smooth">
                     <button
                         onClick={() => setTab('TEAM')}
-                        className={`flex-1 md:flex-none px-6 md:px-10 py-3 md:py-4 rounded-xl md:rounded-full font-black uppercase text-[10px] md:text-xs tracking-widest transition-all whitespace-nowrap italic ${tab === 'TEAM' ? 'bg-white shadow-xl text-slate-900' : 'text-slate-800 hover:text-slate-600'}`}
+                        className={`flex-1 md:flex-none px-5 md:px-7 py-3 md:py-3.5 rounded-xl md:rounded-full font-black uppercase text-[10px] md:text-xs tracking-widest transition-all whitespace-nowrap italic ${tab === 'TEAM' ? 'bg-white shadow-xl text-slate-900' : 'text-slate-800 hover:text-slate-600'}`}
                     >
                         Lista de Personal
                     </button>
                     <button
                         onClick={() => setTab('SHIFTS')}
-                        className={`flex-1 md:flex-none px-6 md:px-10 py-3 md:py-4 rounded-xl md:rounded-full font-black uppercase text-[10px] md:text-xs tracking-widest transition-all whitespace-nowrap italic ${tab === 'SHIFTS' ? 'bg-white shadow-xl text-slate-900' : 'text-slate-800 hover:text-slate-600'}`}
+                        className={`flex-1 md:flex-none px-5 md:px-7 py-3 md:py-3.5 rounded-xl md:rounded-full font-black uppercase text-[10px] md:text-xs tracking-widest transition-all whitespace-nowrap italic ${tab === 'SHIFTS' ? 'bg-white shadow-xl text-slate-900' : 'text-slate-800 hover:text-slate-600'}`}
                     >
                         Cajas/Turnos
                     </button>
@@ -552,6 +552,7 @@ export default function CashiersManagementPage() {
                                 : '—';
                             const summary = shift.cashSummary as {
                                 expectedCash?: number;
+                                salesCount?: number;
                                 byMethod?: Record<string, number>;
                                 tipsTotal?: number;
                                 tipsCash?: number;
@@ -561,13 +562,18 @@ export default function CashiersManagementPage() {
                                 expenses?: number;
                                 withdrawals?: number;
                                 refunds?: number;
+                                cashierOwnCash?: number;
+                                adminCashTotal?: number;
+                                adminCashBySeller?: { id: string; name: string; count: number; total: number }[];
+                                adminSalesTotal?: number;
+                                adminSalesBySeller?: { id: string; name: string; count: number; total: number; byMethod: Record<string, number> }[];
                             } | undefined;
                             const systemValue = shift.systemAmount != null
                                 ? Number(shift.systemAmount)
                                 : Number(summary?.expectedCash ?? shift.startAmount ?? 0);
                             const diff = !isOpen && shift.endAmount != null ? Number(shift.endAmount) - systemValue : 0;
                             const methodRows = Object.entries(summary?.byMethod || {}).filter(([, v]) => Number(v) !== 0);
-                            const salesCount = (shift.transactions || []).filter((t: any) => t.type === 'SALE_INCOME').length;
+                            const salesCount = summary?.salesCount ?? (shift.transactions || []).filter((t: any) => t.type === 'SALE_INCOME').length;
                             const expanded = expandedShiftId === shift.id;
 
                             return (
@@ -611,11 +617,51 @@ export default function CashiersManagementPage() {
                                                 <span>${Number(shift.startAmount || 0).toLocaleString('es-CL')}</span>
                                             </div>
                                             {methodRows.map(([method, total]) => (
-                                                <div key={method} className="flex justify-between text-xs font-black uppercase text-slate-900">
-                                                    <span>{METHOD_LABEL[method] || method}</span>
-                                                    <span>${Number(total).toLocaleString('es-CL')}</span>
+                                                <div key={method}>
+                                                    <div className="flex justify-between text-xs font-black uppercase text-slate-900">
+                                                        <span>{METHOD_LABEL[method] || method}</span>
+                                                        <span>${Number(total).toLocaleString('es-CL')}</span>
+                                                    </div>
+                                                    {method === 'CASH' && !!summary?.adminCashTotal && (
+                                                        <div className="mt-1 mb-1 pl-2.5 border-l-2 border-orange-300 space-y-0.5">
+                                                            {!!summary?.cashierOwnCash && (
+                                                                <div className="flex justify-between text-[10px] font-bold uppercase text-slate-600">
+                                                                    <span>↳ Cajera</span>
+                                                                    <span>${Number(summary.cashierOwnCash).toLocaleString('es-CL')}</span>
+                                                                </div>
+                                                            )}
+                                                            {(summary.adminCashBySeller || []).map((a) => (
+                                                                <div key={a.id} className="flex justify-between text-[10px] font-black uppercase text-orange-700">
+                                                                    <span>↳ {a.name} ({a.count})</span>
+                                                                    <span>${Math.round(Number(a.total)).toLocaleString('es-CL')}</span>
+                                                                </div>
+                                                            ))}
+                                                        </div>
+                                                    )}
                                                 </div>
                                             ))}
+                                            {!!summary?.adminSalesTotal && Number(summary.adminSalesTotal) > Number(summary?.adminCashTotal || 0) && (
+                                                <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+                                                    <div className="flex justify-between text-[10px] font-black uppercase text-slate-700">
+                                                        <span>Detalle total ventas de administradores</span>
+                                                        <span>${Number(summary.adminSalesTotal).toLocaleString('es-CL')}</span>
+                                                    </div>
+                                                    {(summary.adminSalesBySeller || []).map((a) => (
+                                                        <div key={a.id} className="flex flex-wrap justify-between gap-2 text-[10px] font-bold uppercase text-slate-600 pl-2">
+                                                            <span>
+                                                                · {a.name} ({a.count}){' '}
+                                                                <span className="text-slate-500">
+                                                                    ({Object.entries(a.byMethod || {})
+                                                                        .filter(([, v]) => Number(v) > 0)
+                                                                        .map(([m, v]) => `${METHOD_LABEL[m] || m} $${Math.round(Number(v)).toLocaleString('es-CL')}`)
+                                                                        .join(' · ')})
+                                                                </span>
+                                                            </span>
+                                                            <span className="font-black text-slate-800">${Math.round(Number(a.total)).toLocaleString('es-CL')}</span>
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            )}
                                             {!!summary?.shippingTotal && (
                                                 <div className="flex justify-between text-xs font-black uppercase text-sky-700 pt-2 border-t border-slate-100">
                                                     <span>Reparto cobrado</span>
@@ -647,9 +693,22 @@ export default function CashiersManagementPage() {
                                                 </div>
                                             )}
                                             {!!summary?.withdrawals && (
-                                                <div className="flex justify-between text-xs font-black uppercase text-red-600">
-                                                    <span>Retiros</span>
-                                                    <span>-${Number(summary.withdrawals).toLocaleString('es-CL')}</span>
+                                                <div className="space-y-0.5">
+                                                    <div className="flex justify-between text-xs font-black uppercase text-red-600">
+                                                        <span>Retiros</span>
+                                                        <span>-${Number(summary.withdrawals).toLocaleString('es-CL')}</span>
+                                                    </div>
+                                                    {(shift.transactions || [])
+                                                        .filter((t: any) => t.type === 'WITHDRAWAL')
+                                                        .map((w: any) => (
+                                                            <div key={w.id} className="flex justify-between text-[10px] font-bold uppercase text-red-600/80 pl-2">
+                                                                <span>
+                                                                    · {w.description || 'Retiro'}{' '}
+                                                                    ({new Date(w.createdAt).toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit' })})
+                                                                </span>
+                                                                <span>-${Number(w.amount).toLocaleString('es-CL')}</span>
+                                                            </div>
+                                                        ))}
                                                 </div>
                                             )}
                                             {!!summary?.expenses && (

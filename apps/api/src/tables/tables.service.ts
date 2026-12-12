@@ -2,6 +2,7 @@ import { BadRequestException, ForbiddenException, Injectable, NotFoundException,
 import { PrismaService } from '../database/prisma.service';
 import { modifierPricingByItem, validQuantity } from '../common/modifier-pricing';
 import { TuuTerminalService, cardTerminalEnabled, isTerminalPaymentMethod } from '../payments/tuu-terminal.service';
+import { findOpenCashierShift } from '../shifts/shift-routing';
 
 const TABLE_COUNT = 5;
 const TABLE_CLOSED = 'Pídele al garzón que abra la mesa para pedir desde el celular.';
@@ -427,7 +428,25 @@ export class TablesService implements OnModuleInit {
         };
     }
 
-    private async currentShiftId(operatorId?: string): Promise<string | null> {
+    private async resolveOperatorAndShift(operatorId?: string): Promise<{
+        shiftId: string | null;
+        soldBy?: { id: string; name: string; role: string };
+    }> {
+        const opUser = operatorId
+            ? await (this.prisma as any).user.findUnique({
+                where: { id: operatorId },
+                select: { id: true, name: true, role: true },
+            })
+            : null;
+        const isManager = opUser && (opUser.role === 'OWNER' || opUser.role === 'ADMIN');
+        const soldBy = isManager ? { id: opUser.id, name: opUser.name || opUser.role, role: opUser.role } : undefined;
+
+        // Si cobra un OWNER/ADMIN, priorizar el turno abierto de CAJERA para que cuadre el cajón físico
+        if (isManager) {
+            const cashierShift = await findOpenCashierShift(this.prisma as any);
+            if (cashierShift) return { shiftId: cashierShift.id, soldBy };
+        }
+
         const own = operatorId
             ? await (this.prisma as any).cashShift.findFirst({
                 where: { status: 'OPEN', cashierId: operatorId },
@@ -435,20 +454,24 @@ export class TablesService implements OnModuleInit {
                 select: { id: true },
             })
             : null;
-        if (own) return own.id;
+        if (own) return { shiftId: own.id, soldBy };
+
+        const cashierShift = await findOpenCashierShift(this.prisma as any);
+        if (cashierShift) return { shiftId: cashierShift.id, soldBy };
+
         const shift = await (this.prisma as any).cashShift.findFirst({
             where: { status: 'OPEN' },
             orderBy: { openingTime: 'desc' },
             select: { id: true },
         });
-        return shift?.id || null;
+        return { shiftId: shift?.id || null, soldBy };
     }
 
     async payGuest(tableId: string, guestId: string, dto: any, settle = true, verifiedTerminal?: Record<string, unknown>) {
         const method = String(dto.paymentMethod || '');
         if (!PAYMENT_METHODS.has(method)) throw new BadRequestException('Elige el medio de pago');
         const paymentMethod = method === 'MP' ? 'MERCADO_PAGO' : method;
-        const shiftId = await this.currentShiftId(dto.operatorId);
+        const { shiftId, soldBy } = await this.resolveOperatorAndShift(dto.operatorId);
         if (!shiftId) throw new BadRequestException('Abre la caja antes de cobrar');
         if (dto.items?.length) {
             await this.addItemsToGuest(tableId, guestId, dto, false);
@@ -496,11 +519,12 @@ export class TablesService implements OnModuleInit {
         }
 
         const savedMethod = String((terminalPayment as { method?: string } | null)?.method || paymentMethod);
-        const shippingData = (terminalPayment || tipMeta)
+        const shippingData = (terminalPayment || tipMeta || soldBy)
             ? {
                 ...((open.shippingData as any) || {}),
                 ...(terminalPayment ? { terminalPayment } : {}),
                 ...(tipMeta ? { tip: tipMeta } : {}),
+                ...(soldBy ? { soldBy } : {}),
             }
             : undefined;
 
@@ -530,12 +554,13 @@ export class TablesService implements OnModuleInit {
                 },
             });
             if (sale.shiftId) {
+                const soldBySuffix = soldBy ? ` · por ${soldBy.name}` : '';
                 await tx.cashTransaction.create({
                     data: {
                         shiftId: sale.shiftId,
                         type: 'SALE_INCOME',
                         amount: sale.total,
-                        description: `Salón ${sale.code} Mesa ${sale.table?.number} ${sale.guest?.name || ''} (${savedMethod})`,
+                        description: `Salón ${sale.code} Mesa ${sale.table?.number} ${sale.guest?.name || ''} (${savedMethod})${soldBySuffix}`,
                         relatedSaleId: sale.id,
                     },
                 });

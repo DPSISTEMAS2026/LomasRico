@@ -70,12 +70,21 @@ export class ShiftsService {
     async cashSummary(shift: any) {
         const txs: any[] = shift.transactions || [];
         const saleIds = [...new Set(txs.map((t) => t.relatedSaleId).filter(Boolean))];
-        const sales = saleIds.length
-            ? await (this.prisma as any).sale.findMany({
-                where: { id: { in: saleIds } },
-                select: { id: true, paymentMethod: true, shippingData: true },
-            })
-            : [];
+        const [sales, shiftOwner] = await Promise.all([
+            saleIds.length
+                ? (this.prisma as any).sale.findMany({
+                    where: { id: { in: saleIds } },
+                    select: { id: true, code: true, paymentMethod: true, shippingData: true, createdAt: true },
+                })
+                : Promise.resolve([]),
+            shift?.cashierId
+                ? (this.prisma as any).user.findUnique({
+                    where: { id: shift.cashierId },
+                    select: { role: true },
+                })
+                : Promise.resolve(null),
+        ]);
+        const saleById = new Map<string, any>(sales.map((s: any) => [s.id, s]));
         const methodOf = new Map<string, string>(sales.map((s: any) => [s.id, s.paymentMethod || 'OTHER']));
         const byMethod: Record<string, number> = {};
         let expectedCash = Number(shift.startAmount || 0);
@@ -87,6 +96,9 @@ export class ShiftsService {
         let shippingTotal = 0;
         let courierPay = 0;
         let courierFree = 0;
+        const adminCashMap = new Map<string, { id: string; name: string; count: number; total: number }>();
+        const adminAllMap = new Map<string, { id: string; name: string; count: number; total: number; byMethod: Record<string, number> }>();
+
         for (const sale of sales) {
             const ship = sale.shippingData && typeof sale.shippingData === 'object' ? sale.shippingData : {};
             const tip = Math.round(Number(ship?.tip?.amount || 0));
@@ -101,16 +113,68 @@ export class ShiftsService {
             if (courier > 0) courierPay += courier;
             if (courier > charged) courierFree += courier - charged;
         }
+        let shiftSalesCount = 0;
         for (const tx of txs) {
             const amount = Number(tx.amount);
             const method = tx.relatedSaleId ? (methodOf.get(tx.relatedSaleId) || 'OTHER') : 'CASH';
+            const sale = tx.relatedSaleId ? saleById.get(tx.relatedSaleId) : null;
+            const soldBy = sale?.shippingData && typeof sale.shippingData === 'object' ? (sale.shippingData as any).soldBy : null;
+            const isAdminSeller =
+                soldBy &&
+                (soldBy.role === 'OWNER' || soldBy.role === 'ADMIN') &&
+                soldBy.id !== shift.cashierId;
+
             if (tx.type === 'SALE_INCOME') {
+                shiftSalesCount += 1;
                 byMethod[method] = (byMethod[method] || 0) + amount;
-                if (method === 'CASH') expectedCash += amount;
+                if (isAdminSeller) {
+                    const key = String(soldBy.id || soldBy.name);
+                    const prevAll = adminAllMap.get(key) || {
+                        id: key,
+                        name: String(soldBy.name || 'Admin'),
+                        count: 0,
+                        total: 0,
+                        byMethod: {},
+                    };
+                    prevAll.count += 1;
+                    prevAll.total += amount;
+                    prevAll.byMethod[method] = (prevAll.byMethod[method] || 0) + amount;
+                    adminAllMap.set(key, prevAll);
+                }
+                if (method === 'CASH') {
+                    expectedCash += amount;
+                    if (isAdminSeller) {
+                        const key = String(soldBy.id || soldBy.name);
+                        const prev = adminCashMap.get(key) || {
+                            id: key,
+                            name: String(soldBy.name || 'Admin'),
+                            count: 0,
+                            total: 0,
+                        };
+                        prev.count += 1;
+                        prev.total += amount;
+                        adminCashMap.set(key, prev);
+                    }
+                }
             } else if (tx.type === 'REFUND') {
                 byMethod[method] = (byMethod[method] || 0) - amount;
                 refunds += amount;
-                if (method === 'CASH') expectedCash -= amount;
+                if (isAdminSeller) {
+                    const key = String(soldBy.id || soldBy.name);
+                    const prevAll = adminAllMap.get(key);
+                    if (prevAll) {
+                        prevAll.total = Math.max(0, prevAll.total - amount);
+                        prevAll.byMethod[method] = Math.max(0, (prevAll.byMethod[method] || 0) - amount);
+                    }
+                }
+                if (method === 'CASH') {
+                    expectedCash -= amount;
+                    if (isAdminSeller) {
+                        const key = String(soldBy.id || soldBy.name);
+                        const prev = adminCashMap.get(key);
+                        if (prev) prev.total = Math.max(0, prev.total - amount);
+                    }
+                }
             } else if (tx.type === 'EXPENSE') {
                 expenses += amount;
                 expectedCash -= amount;
@@ -119,9 +183,78 @@ export class ShiftsService {
                 expectedCash -= amount;
             }
         }
+
+        // Unificar también ventas previas hechas por OWNER/ADMIN en su turno permanente durante este horario de cajera
+        // (todo efectivo entra al cajón físico de la cajera, así que suma directo a EFECTIVO y EFECTIVO ESPERADO).
+        if (shift?.id && shift?.openingTime && shiftOwner?.role === 'CASHIER') {
+            const windowStart = new Date(shift.openingTime);
+            const windowEnd = shift.closingTime ? new Date(shift.closingTime) : new Date();
+            const extSales = await (this.prisma as any).sale.findMany({
+                where: {
+                    shiftId: { not: shift.id },
+                    paymentStatus: 'APPROVED',
+                    status: { not: 'CANCELLED' },
+                    createdAt: { gte: windowStart, lte: windowEnd },
+                    shift: { cashier: { role: { in: ['OWNER', 'ADMIN'] } } },
+                },
+                select: {
+                    id: true,
+                    total: true,
+                    paymentMethod: true,
+                    shift: { select: { cashier: { select: { id: true, name: true } } } },
+                },
+            });
+            for (const s of extSales || []) {
+                const amount = Number(s.total) || 0;
+                if (amount <= 0) continue;
+                const method = s.paymentMethod || 'OTHER';
+                const sellerId = String(s.shift?.cashier?.id || s.shift?.cashier?.name || 'admin');
+                const sellerName = String(s.shift?.cashier?.name || 'Admin');
+
+                shiftSalesCount += 1;
+                byMethod[method] = (byMethod[method] || 0) + amount;
+
+                const prevAll = adminAllMap.get(sellerId) || {
+                    id: sellerId,
+                    name: sellerName,
+                    count: 0,
+                    total: 0,
+                    byMethod: {},
+                };
+                prevAll.count += 1;
+                prevAll.total += amount;
+                prevAll.byMethod[method] = (prevAll.byMethod[method] || 0) + amount;
+                adminAllMap.set(sellerId, prevAll);
+
+                if (method === 'CASH') {
+                    expectedCash += amount;
+                    const prevCash = adminCashMap.get(sellerId) || {
+                        id: sellerId,
+                        name: sellerName,
+                        count: 0,
+                        total: 0,
+                    };
+                    prevCash.count += 1;
+                    prevCash.total += amount;
+                    adminCashMap.set(sellerId, prevCash);
+                }
+            }
+        }
+
+        const adminCashBySeller = [...adminCashMap.values()]
+            .filter((x) => x.total > 0)
+            .sort((a, b) => b.total - a.total);
+        const adminCashTotal = adminCashBySeller.reduce((s, x) => s + x.total, 0);
+        const cashierOwnCash = Math.max(0, (byMethod.CASH || 0) - adminCashTotal);
+        const adminSalesBySeller = [...adminAllMap.values()]
+            .filter((x) => x.total > 0)
+            .sort((a, b) => b.total - a.total);
+        const adminSalesTotal = adminSalesBySeller.reduce((s, x) => s + x.total, 0);
+
         return {
             startAmount: Number(shift.startAmount || 0),
             expectedCash,
+            salesCount: shiftSalesCount,
             byMethod,
             expenses,
             withdrawals,
@@ -131,6 +264,11 @@ export class ShiftsService {
             shippingTotal,
             courierPay,
             courierFree,
+            cashierOwnCash,
+            adminCashTotal,
+            adminCashBySeller,
+            adminSalesTotal,
+            adminSalesBySeller,
         };
     }
 

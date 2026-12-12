@@ -493,50 +493,70 @@ export class SalesService {
             let finalShiftId = shiftId;
             const operator = (createSaleDto as any).operator as { id: string; role: string } | undefined;
             const operatorIsManager = operator && (operator.role === 'OWNER' || operator.role === 'ADMIN');
+            let soldByMeta: { id: string; name: string; role: string } | undefined;
+
             if (channel === 'POS' && operator) {
-                if (finalShiftId) {
+                if (operatorIsManager) {
+                    const opUser = await tx.user.findUnique({
+                        where: { id: operator.id },
+                        select: { id: true, name: true, role: true },
+                    });
+                    if (opUser) {
+                        soldByMeta = { id: opUser.id, name: opUser.name || opUser.role, role: opUser.role };
+                    }
+                    // Si hay un turno de CAJERA abierto, la venta del admin cae al turno de la cajera
+                    // para que el efectivo y cierre cuadren en el cajón físico.
+                    const openCashier = await findOpenCashierShift(tx);
+                    if (openCashier) {
+                        finalShiftId = openCashier.id;
+                    } else if (finalShiftId) {
+                        const shift = await tx.cashShift.findUnique({ where: { id: finalShiftId }, select: { status: true } });
+                        if (!shift || shift.status !== 'OPEN') finalShiftId = undefined;
+                    }
+                } else if (finalShiftId) {
                     const shift = await tx.cashShift.findUnique({ where: { id: finalShiftId }, select: { status: true, cashierId: true } });
                     if (!shift || shift.status !== 'OPEN') {
-                        if (operatorIsManager) {
-                            finalShiftId = undefined;
-                        } else {
-                            throw new BadRequestException('El turno de caja está cerrado. Recarga la página.');
-                        }
-                    } else if (!operatorIsManager && shift.cashierId !== operator.id) {
+                        throw new BadRequestException('El turno de caja está cerrado. Recarga la página.');
+                    } else if (shift.cashierId !== operator.id) {
                         throw new BadRequestException('Este turno es de otro cajero');
                     }
-                } else if (!operatorIsManager) {
+                } else {
                     throw new BadRequestException('Abre la caja antes de cobrar');
                 }
             }
             const shiftOwnerId = operator?.id || userId;
 
-            // Si es POS y no hay shiftId, verificar si es DUEÑO/ADMIN para auto-gestionar el turno
+            // Si es POS y sigue sin shiftId (ej. no había turno de cajera abierto), usar turno propio de DUEÑO/ADMIN
             if (channel === 'POS' && !finalShiftId && shiftOwnerId) {
                 const user = await tx.user.findUnique({ where: { id: shiftOwnerId } });
                 if (user && (user.role === 'OWNER' || user.role === 'ADMIN')) {
-                    // Buscar turno abierto del dueño/admin o crear uno permanente
-                    let ownerShift = await tx.cashShift.findFirst({
-                        where: { cashierId: shiftOwnerId, status: 'OPEN' }
-                    });
-
-                    if (!ownerShift) {
-                        let cashRegister = await tx.cashRegister.findFirst({ where: { name: 'Caja Principal' } });
-                        if (!cashRegister) {
-                            cashRegister = await tx.cashRegister.create({ data: { name: 'Caja Principal', isOpen: true } });
-                        }
-                        ownerShift = await tx.cashShift.create({
-                            data: {
-                                cashierId: shiftOwnerId,
-                                cashRegisterId: cashRegister.id,
-                                status: 'OPEN',
-                                startAmount: 0,
-                                openingTime: new Date(),
-                                note: `Gestión panel ${user.role} — ventas propias (descuentos/admin)`,
-                            }
+                    if (!soldByMeta) soldByMeta = { id: user.id, name: user.name || user.role, role: user.role };
+                    const openCashier = await findOpenCashierShift(tx);
+                    if (openCashier) {
+                        finalShiftId = openCashier.id;
+                    } else {
+                        let ownerShift = await tx.cashShift.findFirst({
+                            where: { cashierId: shiftOwnerId, status: 'OPEN' }
                         });
+
+                        if (!ownerShift) {
+                            let cashRegister = await tx.cashRegister.findFirst({ where: { name: 'Caja Principal' } });
+                            if (!cashRegister) {
+                                cashRegister = await tx.cashRegister.create({ data: { name: 'Caja Principal', isOpen: true } });
+                            }
+                            ownerShift = await tx.cashShift.create({
+                                data: {
+                                    cashierId: shiftOwnerId,
+                                    cashRegisterId: cashRegister.id,
+                                    status: 'OPEN',
+                                    startAmount: 0,
+                                    openingTime: new Date(),
+                                    note: `Gestión panel ${user.role} — ventas fuera de turno cajera`,
+                                }
+                            });
+                        }
+                        finalShiftId = ownerShift.id;
                     }
-                    finalShiftId = ownerShift.id;
                 }
             }
 
@@ -569,6 +589,10 @@ export class SalesService {
                 if (!exists) break;
             }
 
+            const mergedShipping = soldByMeta
+                ? { ...(saleShipping || {}), soldBy: soldByMeta }
+                : saleShipping;
+
             const sale = await tx.sale.create({
                 data: {
                     total: totalAmount,
@@ -576,8 +600,8 @@ export class SalesService {
                     status: initialStatus || 'CONFIRMED',
                     userId: userId || undefined,
                     shippingData: loyaltyUserId && (initialStatus || 'CONFIRMED') === 'PENDING'
-                        ? { ...(saleShipping || {}), loyalty: { redeem: pointsRedeemed, earn: Math.floor(subtotalBeforePoints * 0.04), spent: subtotalBeforePoints } }
-                        : saleShipping || undefined,
+                        ? { ...(mergedShipping || {}), loyalty: { redeem: pointsRedeemed, earn: Math.floor(subtotalBeforePoints * 0.04), spent: subtotalBeforePoints } }
+                        : mergedShipping || undefined,
                     code: uniqueCode,
                     paymentMethod: (savedMethod === 'MP' ? 'MERCADO_PAGO' : savedMethod) as any,
                     paymentStatus: initialStatus === 'CONFIRMED' ? 'APPROVED' : 'PENDING',
@@ -700,12 +724,13 @@ export class SalesService {
                         : channel === 'WEB' ? 'Web'
                         : channel === 'WHATSAPP' ? 'WhatsApp'
                         : channel;
+                    const soldBySuffix = soldByMeta ? ` · por ${soldByMeta.name}` : '';
                     await tx.cashTransaction.create({
                         data: {
                             shiftId: finalShiftId,
                             type: 'SALE_INCOME',
                             amount: totalAmount,
-                            description: `Venta ${channelLabel} ${uniqueCode} (${savedMethod})`,
+                            description: `Venta ${channelLabel} ${uniqueCode} (${savedMethod})${soldBySuffix}`,
                             relatedSaleId: sale.id
                         }
                     });
@@ -797,6 +822,12 @@ export class SalesService {
     async findAll() {
         return (this.prisma as any).sale.findMany({
             include: {
+                shift: {
+                    select: {
+                        id: true,
+                        cashier: { select: { id: true, name: true, role: true } },
+                    },
+                },
                 items: {
                     include: {
                         sellingProduct: { select: { id: true, name: true, category: true } },

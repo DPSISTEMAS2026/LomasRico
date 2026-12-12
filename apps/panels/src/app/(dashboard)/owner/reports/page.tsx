@@ -52,6 +52,9 @@ export default function ReportsPage() {
     const [tips, setTips] = useState<any>(null);
     const [loading, setLoading] = useState(true);
     const [tab, setTab] = useState<'week' | 'channels' | 'top' | 'sales' | 'tips'>('week');
+    const [salesScope, setSalesScope] = useState<'today' | 'all'>('today');
+    const [salesOnlyCash, setSalesOnlyCash] = useState(false);
+    const [salesOnlyAdmins, setSalesOnlyAdmins] = useState(false);
 
     useEffect(() => { loadAll(); }, []);
 
@@ -77,14 +80,19 @@ export default function ReportsPage() {
 
     const exportCsv = () => {
         const rows = [
-            ['codigo', 'canal', 'total', 'pago', 'fecha'],
-            ...sales.slice(0, 500).map((s: any) => [
-                s.code || '',
-                s.channel || '',
-                String(s.total ?? ''),
-                s.paymentMethod || '',
-                s.createdAt ? new Date(s.createdAt).toISOString() : '',
-            ]),
+            ['codigo', 'canal', 'vendedor', 'total', 'pago', 'estado', 'fecha'],
+            ...sales.slice(0, 500).map((s: any) => {
+                const seller = s.shippingData?.soldBy?.name || s.shift?.cashier?.name || (s.channel === 'WEB' ? 'Web' : '');
+                return [
+                    s.code || '',
+                    s.channel || '',
+                    seller,
+                    String(s.total ?? ''),
+                    s.paymentMethod || '',
+                    s.status || '',
+                    s.createdAt ? new Date(s.createdAt).toISOString() : '',
+                ];
+            }),
         ];
         const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n');
         const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -345,28 +353,136 @@ export default function ReportsPage() {
             </div>
             )}
 
-            {tab === 'sales' && (
+            {tab === 'sales' && (() => {
+                const todayYmd = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Santiago' });
+                const saleSellerInfo = (sale: any) => {
+                    const soldBy = sale.shippingData && typeof sale.shippingData === 'object' ? sale.shippingData.soldBy : null;
+                    if (soldBy?.name) {
+                        const isAdmin = soldBy.role === 'OWNER' || soldBy.role === 'ADMIN';
+                        return { name: String(soldBy.name), isAdmin };
+                    }
+                    const shiftCashier = sale.shift?.cashier;
+                    if (shiftCashier?.name) {
+                        const isAdmin = shiftCashier.role === 'OWNER' || shiftCashier.role === 'ADMIN';
+                        return { name: String(shiftCashier.name), isAdmin };
+                    }
+                    return { name: sale.channel === 'WEB' ? 'Web' : '—', isAdmin: false };
+                };
+                const scopedSales = sales.filter((s) => {
+                    if (salesScope === 'today') {
+                        const ymd = s.createdAt ? new Date(s.createdAt).toLocaleDateString('en-CA', { timeZone: 'America/Santiago' }) : '';
+                        if (ymd !== todayYmd) return false;
+                    }
+                    return true;
+                });
+                const approvedScoped = scopedSales.filter((s) => s.status !== 'CANCELLED' && s.paymentStatus === 'APPROVED');
+                const cashCashierTotal = approvedScoped
+                    .filter((s) => s.paymentMethod === 'CASH' && !saleSellerInfo(s).isAdmin)
+                    .reduce((sum, s) => sum + Number(s.total || 0), 0);
+                const adminCashByName = new Map<string, number>();
+                for (const s of approvedScoped) {
+                    if (s.paymentMethod !== 'CASH') continue;
+                    const info = saleSellerInfo(s);
+                    if (!info.isAdmin) continue;
+                    adminCashByName.set(info.name, (adminCashByName.get(info.name) || 0) + Number(s.total || 0));
+                }
+                const adminCashSum = [...adminCashByName.values()].reduce((a, b) => a + b, 0);
+
+                const filteredSales = scopedSales.filter((s) => {
+                    if (salesOnlyCash && s.paymentMethod !== 'CASH') return false;
+                    if (salesOnlyAdmins && !saleSellerInfo(s).isAdmin) return false;
+                    return true;
+                });
+
+                return (
             <section className="bg-white rounded-3xl border border-slate-100 shadow-sm overflow-hidden min-w-0 border-b-4 border-b-slate-900">
-                <div className="p-5 md:p-8 border-b border-slate-50 flex justify-between items-center">
-                    <h3 className="text-lg font-black italic tracking-tighter uppercase text-slate-900">Últimas Ventas</h3>
-                    <span className="text-[9px] font-black uppercase text-slate-800 tracking-widest italic">{sales.length} registros</span>
+                <div className="p-5 md:p-8 border-b border-slate-100 space-y-4">
+                    <div className="flex flex-wrap justify-between items-center gap-3">
+                        <div>
+                            <h3 className="text-lg font-black italic tracking-tighter uppercase text-slate-900">
+                                Detalle de Ventas {salesScope === 'today' ? '(Hoy)' : '(Últimas 200)'}
+                            </h3>
+                            <p className="text-[10px] font-bold uppercase tracking-widest text-slate-500 mt-0.5">
+                                {filteredSales.length} registros · separa efectivo de cajera y ventas de administradores
+                            </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                                type="button"
+                                onClick={() => setSalesScope('today')}
+                                className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider ${salesScope === 'today' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700'}`}
+                            >
+                                Hoy
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setSalesScope('all')}
+                                className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider ${salesScope === 'all' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700'}`}
+                            >
+                                Todas
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setSalesOnlyCash((v) => !v)}
+                                className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider border ${salesOnlyCash ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-white text-slate-700 border-slate-200'}`}
+                            >
+                                Solo Efectivo
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setSalesOnlyAdmins((v) => !v)}
+                                className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider border ${salesOnlyAdmins ? 'bg-orange-500 text-white border-orange-500' : 'bg-white text-slate-700 border-slate-200'}`}
+                            >
+                                Solo Admins
+                            </button>
+                        </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <div className="bg-slate-50 rounded-2xl px-4 py-3 border border-slate-100">
+                            <p className="text-[9px] font-black uppercase tracking-widest text-slate-500">Efectivo Cajera</p>
+                            <p className="text-lg font-black italic text-emerald-700">${cashCashierTotal.toLocaleString('es-CL')}</p>
+                        </div>
+                        <div className="bg-orange-50/70 rounded-2xl px-4 py-3 border border-orange-100">
+                            <p className="text-[9px] font-black uppercase tracking-widest text-orange-700">Efectivo Admins</p>
+                            <p className="text-lg font-black italic text-orange-700">${adminCashSum.toLocaleString('es-CL')}</p>
+                            {adminCashByName.size > 0 && (
+                                <p className="text-[10px] font-bold text-orange-800/90 mt-0.5 truncate">
+                                    {[...adminCashByName.entries()].map(([n, t]) => `${n}: $${t.toLocaleString('es-CL')}`).join(' · ')}
+                                </p>
+                            )}
+                        </div>
+                        <div className="bg-slate-900 text-white rounded-2xl px-4 py-3">
+                            <p className="text-[9px] font-black uppercase tracking-widest text-slate-300">Efectivo Total {salesScope === 'today' ? 'Hoy' : 'Período'}</p>
+                            <p className="text-lg font-black italic text-white">${(cashCashierTotal + adminCashSum).toLocaleString('es-CL')}</p>
+                        </div>
+                    </div>
                 </div>
 
                 <div className="overflow-x-auto min-w-0 max-w-full">
-                    <table className="w-full text-left min-w-[640px]">
+                    <table className="w-full text-left min-w-[700px]">
                         <thead className="bg-slate-50/50">
                             <tr className="text-[9px] font-black uppercase tracking-[0.15em] text-slate-800 italic">
-                                <th className="px-6 py-5">Código</th>
-                                <th className="px-4 py-5">Fecha</th>
-                                <th className="px-4 py-5 text-center">Canal</th>
-                                <th className="px-4 py-5 text-center">Pago</th>
-                                <th className="px-4 py-5 text-center">Estado</th>
-                                <th className="px-6 py-5 text-right">Total</th>
+                                <th className="px-6 py-4">Código</th>
+                                <th className="px-4 py-4">Fecha</th>
+                                <th className="px-4 py-4">Vendedor</th>
+                                <th className="px-4 py-4 text-center">Canal</th>
+                                <th className="px-4 py-4 text-center">Pago</th>
+                                <th className="px-4 py-4 text-center">Estado</th>
+                                <th className="px-6 py-4 text-right">Total</th>
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-50">
-                            {sales.slice(0, 15).map((sale) => {
+                            {filteredSales.length === 0 && (
+                                <tr>
+                                    <td colSpan={7} className="px-6 py-10 text-center text-xs font-bold uppercase tracking-widest text-slate-400">
+                                        Sin ventas con esos filtros
+                                    </td>
+                                </tr>
+                            )}
+                            {filteredSales.map((sale) => {
                                 const chCfg = CHANNEL_COLORS[sale.channel] || { bg: 'bg-slate-400', label: sale.channel };
+                                const seller = saleSellerInfo(sale);
                                 const statusColors: Record<string, string> = {
                                     COMPLETED: 'bg-green-100 text-green-700',
                                     DELIVERED: 'bg-green-100 text-green-700',
@@ -377,14 +493,23 @@ export default function ReportsPage() {
                                 };
                                 return (
                                     <tr key={sale.id} className="group hover:bg-slate-50 transition-colors">
-                                        <td className="px-6 py-4">
-                                            <p className="font-black italic text-sm tracking-tighter text-slate-900 uppercase">#{sale.code || sale.id.slice(0, 6)}</p>
+                                        <td className="px-6 py-3.5">
+                                            <p className="font-black italic text-sm tracking-tighter text-slate-900 uppercase">{sale.code || `#${sale.id.slice(0, 6)}`}</p>
                                         </td>
-                                        <td className="px-4 py-4">
+                                        <td className="px-4 py-3.5">
                                             <p className="text-xs font-bold text-slate-900 italic">{new Date(sale.createdAt).toLocaleDateString('es-CL')}</p>
-                                            <p className="text-[9px] font-bold text-slate-900">{new Date(sale.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</p>
+                                            <p className="text-[9px] font-bold text-slate-600">{new Date(sale.createdAt).toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit' })}</p>
                                         </td>
-                                        <td className="px-4 py-4 text-center">
+                                        <td className="px-4 py-3.5">
+                                            <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-[9px] font-black uppercase tracking-wider ${
+                                                seller.isAdmin
+                                                    ? 'bg-orange-100 text-orange-800 border border-orange-200'
+                                                    : 'bg-slate-100 text-slate-700'
+                                            }`}>
+                                                {seller.name}
+                                            </span>
+                                        </td>
+                                        <td className="px-4 py-3.5 text-center">
                                             <span className={`px-3 py-1 rounded-full text-[8px] font-black uppercase italic tracking-wider ${
                                                 sale.channel === 'UBER_EATS' ? 'bg-green-100 text-green-700' :
                                                 sale.channel === 'PEDIDOS_YA' ? 'bg-red-100 text-red-700' :
@@ -392,7 +517,7 @@ export default function ReportsPage() {
                                                 'bg-purple-100 text-purple-700'
                                             }`}>{chCfg.label}</span>
                                         </td>
-                                        <td className="px-4 py-4 text-center">
+                                        <td className="px-4 py-3.5 text-center">
                                             <span className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-full text-[8px] font-black uppercase italic tracking-wider ${
                                                 isFoodPaymentMethod(sale.paymentMethod) ? 'bg-orange-50 text-orange-700' :
                                                 ['MERCADO_PAGO', 'MP', 'TUU', 'DEBIT', 'CREDIT'].includes(sale.paymentMethod) ? 'bg-indigo-50 text-indigo-700' :
@@ -405,12 +530,12 @@ export default function ReportsPage() {
                                                 {paymentMethodLabel(sale.paymentMethod)}
                                             </span>
                                         </td>
-                                        <td className="px-4 py-4 text-center">
+                                        <td className="px-4 py-3.5 text-center">
                                             <span className={`px-3 py-1 rounded-full text-[8px] font-black uppercase ${statusColors[sale.status] || 'bg-slate-100 text-slate-500'}`}>
                                                 {sale.status}
                                             </span>
                                         </td>
-                                        <td className="px-6 py-4 text-right">
+                                        <td className="px-6 py-3.5 text-right">
                                             <p className="text-base font-black italic tracking-tighter text-slate-900 group-hover:text-orange-500 transition-colors">
                                                 ${Number(sale.total).toLocaleString('es-CL')}
                                             </p>
@@ -422,7 +547,8 @@ export default function ReportsPage() {
                     </table>
                 </div>
             </section>
-            )}
+                );
+            })()}
 
             {tab === 'tips' && (
                 <div className="space-y-4">

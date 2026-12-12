@@ -29,6 +29,8 @@ interface Props {
 type OpenTable = { number: number; name: string };
 
 export function CloseShiftModal({ shift, onSuccess, onClose }: Props) {
+    const [liveShift, setLiveShift] = useState<CashierShift>(shift);
+    const [loadingShift, setLoadingShift] = useState(true);
     const [endAmount, setEndAmount] = useState('');
     const [note, setNote] = useState('');
     const [loading, setLoading] = useState(false);
@@ -38,32 +40,54 @@ export function CloseShiftModal({ shift, onSuccess, onClose }: Props) {
     useEffect(() => {
         let cancelled = false;
         (async () => {
-            try {
-                const res = await authFetch(`${API_URL}/shifts/floor/open-tables`);
-                if (!res.ok) throw new Error('No se pudo revisar mesas abiertas');
-                const data = (await res.json()) as OpenTable[];
-                if (!cancelled) setOpenTables(Array.isArray(data) ? data : []);
-            } catch {
-                // Fallback: listado de salón
+            // Siempre recargar el turno desde el servidor al abrir el modal para evitar totales desactualizados
+            const cashierId = shift?.cashierId || (shift as any)?.cashier?.id;
+            const refreshPromise = cashierId
+                ? authFetch(`${API_URL}/shifts/active/${cashierId}`)
+                    .then((r) => (r.ok ? r.json() : null))
+                    .then((fresh) => {
+                        if (!cancelled && fresh && fresh.id === shift.id) {
+                            setLiveShift(fresh);
+                        }
+                    })
+                    .catch(() => {})
+                    .finally(() => {
+                        if (!cancelled) setLoadingShift(false);
+                    })
+                : Promise.resolve().then(() => {
+                    if (!cancelled) setLoadingShift(false);
+                });
+
+            const tablesPromise = (async () => {
                 try {
-                    const res = await authFetch(`${API_URL}/tables`);
-                    if (!res.ok) throw new Error('fail');
-                    const tables = (await res.json()) as any[];
-                    const open = (tables || [])
-                        .filter((t) => t?.occupied || Number(t?.openTotal) > 0 || (t?.guests || []).some((g: any) => g?.openSale))
-                        .map((t) => ({ number: t.number, name: t.name || `Mesa ${t.number}` }));
-                    if (!cancelled) setOpenTables(open);
+                    const res = await authFetch(`${API_URL}/shifts/floor/open-tables`);
+                    if (!res.ok) throw new Error('No se pudo revisar mesas abiertas');
+                    const data = (await res.json()) as OpenTable[];
+                    if (!cancelled) setOpenTables(Array.isArray(data) ? data : []);
                 } catch {
-                    if (!cancelled) setOpenTables([]);
+                    try {
+                        const res = await authFetch(`${API_URL}/tables`);
+                        if (!res.ok) throw new Error('fail');
+                        const tables = (await res.json()) as any[];
+                        const open = (tables || [])
+                            .filter((t) => t?.occupied || Number(t?.openTotal) > 0 || (t?.guests || []).some((g: any) => g?.openSale))
+                            .map((t) => ({ number: t.number, name: t.name || `Mesa ${t.number}` }));
+                        if (!cancelled) setOpenTables(open);
+                    } catch {
+                        if (!cancelled) setOpenTables([]);
+                    }
                 }
-            }
+            })();
+
+            await Promise.all([refreshPromise, tablesPromise]);
         })();
         return () => { cancelled = true; };
-    }, []);
+    }, [shift?.id, shift?.cashierId]);
 
-    const summary = (shift as any)?.cashSummary as
+    const summary = (liveShift as any)?.cashSummary as
         | {
             expectedCash: number;
+            salesCount?: number;
             byMethod: Record<string, number>;
             expenses: number;
             withdrawals: number;
@@ -73,15 +97,22 @@ export function CloseShiftModal({ shift, onSuccess, onClose }: Props) {
             shippingTotal?: number;
             courierPay?: number;
             courierFree?: number;
+            cashierOwnCash?: number;
+            adminCashTotal?: number;
+            adminCashBySeller?: { id: string; name: string; count: number; total: number }[];
         }
         | undefined;
-    const systemAmount = Number(summary?.expectedCash ?? shift?.startAmount ?? 0);
+    const systemAmount = Number(summary?.expectedCash ?? liveShift?.startAmount ?? 0);
     const methodRows = Object.entries(summary?.byMethod || {}).filter(([, v]) => v !== 0);
     const tipsTotal = Math.round(Number(summary?.tipsTotal || 0));
     const tipsCash = Math.round(Number(summary?.tipsCash || 0));
     const shippingTotal = Math.round(Number(summary?.shippingTotal || 0));
     const courierPay = Math.round(Number(summary?.courierPay || 0));
     const courierFree = Math.round(Number(summary?.courierFree || 0));
+    const cashierOwnCash = Math.round(Number(summary?.cashierOwnCash ?? 0));
+    const adminCashTotal = Math.round(Number(summary?.adminCashTotal || 0));
+    const adminCashBySeller = summary?.adminCashBySeller || [];
+    const withdrawalRows = (liveShift?.transactions || []).filter((t: ShiftTransaction) => t.type === 'WITHDRAWAL');
 
     const countedAmount = parseFloat(endAmount) || 0;
     const diff = countedAmount - systemAmount;
@@ -114,8 +145,8 @@ export function CloseShiftModal({ shift, onSuccess, onClose }: Props) {
         }
     };
 
-    const openTime = shift?.openingTime ? new Date(shift.openingTime).toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit' }) : '--:--';
-    const salesCount = (shift?.transactions || []).filter((t: ShiftTransaction) => t.type === 'SALE_INCOME').length;
+    const openTime = liveShift?.openingTime ? new Date(liveShift.openingTime).toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit' }) : '--:--';
+    const salesCount = summary?.salesCount ?? (liveShift?.transactions || []).filter((t: ShiftTransaction) => t.type === 'SALE_INCOME').length;
 
     return (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
@@ -128,9 +159,9 @@ export function CloseShiftModal({ shift, onSuccess, onClose }: Props) {
                     <p className="text-slate-800 font-bold text-xs uppercase tracking-widest mt-1">Turno abierto desde las {openTime}</p>
                 </div>
 
-                {openTables === null ? (
+                {loadingShift || openTables === null ? (
                     <div className="mb-6 flex items-center justify-center gap-2 text-slate-500 text-xs font-bold uppercase">
-                        <Loader2 size={14} className="animate-spin" /> Revisando mesas…
+                        <Loader2 size={14} className="animate-spin" /> Actualizando totales y mesas…
                     </div>
                 ) : hasOpenTables ? (
                     <div className="mb-6 rounded-2xl border-2 border-amber-300 bg-amber-50 p-4 flex gap-3 items-start">
@@ -149,7 +180,7 @@ export function CloseShiftModal({ shift, onSuccess, onClose }: Props) {
                 <div className="grid grid-cols-3 gap-4 mb-8">
                     <div className="bg-slate-50 rounded-2xl p-4 text-center">
                         <p className="text-[9px] font-black uppercase text-slate-800 tracking-widest">Efectivo Inicial</p>
-                        <p className="text-lg font-black italic text-slate-900 mt-1">${Number(shift?.startAmount || 0).toLocaleString('es-CL')}</p>
+                        <p className="text-lg font-black italic text-slate-900 mt-1">${Number(liveShift?.startAmount || 0).toLocaleString('es-CL')}</p>
                     </div>
                     <div className="bg-slate-50 rounded-2xl p-4 text-center">
                         <p className="text-[9px] font-black uppercase text-slate-800 tracking-widest">Ventas</p>
@@ -161,12 +192,30 @@ export function CloseShiftModal({ shift, onSuccess, onClose }: Props) {
                     </div>
                 </div>
 
-                {(methodRows.length > 0 || summary?.withdrawals || summary?.expenses || summary?.refunds || tipsTotal > 0 || shippingTotal > 0 || courierPay > 0) ? (
-                    <div className="bg-slate-50 rounded-2xl p-4 mb-6 space-y-1">
+                {(methodRows.length > 0 || summary?.withdrawals || summary?.expenses || summary?.refunds || tipsTotal > 0 || shippingTotal > 0 || courierPay > 0 || adminCashTotal > 0) ? (
+                    <div className="bg-slate-50 rounded-2xl p-4 mb-6 space-y-1.5">
                         {methodRows.map(([method, total]) => (
-                            <div key={method} className="flex justify-between text-xs font-black uppercase text-slate-900">
-                                <span>{METHOD_LABEL[method] || method}</span>
-                                <span>${total.toLocaleString('es-CL')}</span>
+                            <div key={method}>
+                                <div className="flex justify-between text-xs font-black uppercase text-slate-900">
+                                    <span>{METHOD_LABEL[method] || method}</span>
+                                    <span>${total.toLocaleString('es-CL')}</span>
+                                </div>
+                                {method === 'CASH' && adminCashTotal > 0 && (
+                                    <div className="mt-1 mb-1.5 pl-2.5 border-l-2 border-orange-300 space-y-0.5">
+                                        {cashierOwnCash > 0 && (
+                                            <div className="flex justify-between text-[10px] font-bold uppercase text-slate-600">
+                                                <span>↳ Cajera</span>
+                                                <span>${cashierOwnCash.toLocaleString('es-CL')}</span>
+                                            </div>
+                                        )}
+                                        {adminCashBySeller.map((a) => (
+                                            <div key={a.id} className="flex justify-between text-[10px] font-black uppercase text-orange-700">
+                                                <span>↳ {a.name} ({a.count})</span>
+                                                <span>${Math.round(a.total).toLocaleString('es-CL')}</span>
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
                             </div>
                         ))}
                         {shippingTotal > 0 && (
@@ -200,8 +249,19 @@ export function CloseShiftModal({ shift, onSuccess, onClose }: Props) {
                             </div>
                         )}
                         {!!summary?.withdrawals && (
-                            <div className="flex justify-between text-xs font-black uppercase text-red-600">
-                                <span>Retiros</span><span>-${summary.withdrawals.toLocaleString('es-CL')}</span>
+                            <div className="space-y-0.5 pt-1">
+                                <div className="flex justify-between text-xs font-black uppercase text-red-600">
+                                    <span>Retiros</span><span>-${summary.withdrawals.toLocaleString('es-CL')}</span>
+                                </div>
+                                {withdrawalRows.map((w: any) => (
+                                    <div key={w.id} className="flex justify-between text-[10px] font-bold uppercase text-red-600/80 pl-2">
+                                        <span>
+                                            · {w.description || 'Retiro'}{' '}
+                                            {w.createdAt ? `(${new Date(w.createdAt).toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit' })})` : ''}
+                                        </span>
+                                        <span>-${Number(w.amount).toLocaleString('es-CL')}</span>
+                                    </div>
+                                ))}
                             </div>
                         )}
                         {!!summary?.expenses && (
@@ -266,7 +326,7 @@ export function CloseShiftModal({ shift, onSuccess, onClose }: Props) {
                     </button>
                     <button
                         onClick={handleClose}
-                        disabled={loading || hasOpenTables || openTables === null}
+                        disabled={loading || loadingShift || hasOpenTables || openTables === null}
                         className="flex-1 py-4 rounded-2xl bg-red-500 text-white font-black uppercase italic text-sm hover:bg-red-600 transition-all shadow-lg flex items-center justify-center gap-2 disabled:opacity-40 disabled:hover:bg-red-500"
                     >
                         {loading ? <Loader2 size={18} className="animate-spin" /> : <Lock size={18} />}
