@@ -15,6 +15,7 @@ import { TuuOnlineService, webPaymentProvider } from './tuu-online.service';
 import { findOpenCashierShift } from '../shifts/shift-routing';
 
 const PAYMENT_LABEL: Record<string, string> = { MERCADO_PAGO: 'Mercado Pago', TUU: 'TUU' };
+const DEFAULT_MP_INTEGRATOR_ID = 'dev_07ac67e6f8c611f19626d2e44709bdfe';
 
 const PENDING_TTL_MS = 24 * 60 * 60_000;
 const SCHEDULED_RELEASE_BEFORE_MS = 60 * 60_000; // 1 hora antes entra a Entrantes
@@ -111,10 +112,14 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
         private readonly inventoryAlerts: InventoryAlertsService,
     ) {
         const accessToken = process.env.MERCADOPAGO_ACCESS_TOKEN;
+        const integratorId = String(process.env.MERCADOPAGO_INTEGRATOR_ID || DEFAULT_MP_INTEGRATOR_ID).trim();
         if (accessToken) {
-            this.client = new MercadoPagoConfig({ accessToken });
+            this.client = new MercadoPagoConfig({
+                accessToken,
+                options: integratorId ? { integratorId } : undefined,
+            });
             this.preference = new Preference(this.client);
-            this.logger.log('MercadoPago Client Initialized');
+            this.logger.log(`MercadoPago Client Initialized${integratorId ? ` (integrator=${integratorId})` : ''}`);
         } else {
             this.logger.warn('MERCADOPAGO_ACCESS_TOKEN not found. Payments will fail or run in mock mode.');
         }

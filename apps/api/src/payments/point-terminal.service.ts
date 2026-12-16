@@ -6,6 +6,7 @@ import type { TerminalMethod, TerminalStatus } from './tuu-terminal.service';
 
 const MP = 'https://api.mercadopago.com';
 const DEFAULT_POINT_TERMINAL = 'NEWLAND_N950__N950NCD300010100';
+const DEFAULT_MP_INTEGRATOR_ID = 'dev_07ac67e6f8c611f19626d2e44709bdfe';
 
 function asciiField(value: string) {
     return value.normalize('NFD').replace(/[^\x20-\x7E]/g, '').replace(/[&/]/g, '').trim();
@@ -45,6 +46,8 @@ export class PointTerminalService {
         const headers = new Headers(init.headers);
         headers.set('Authorization', `Bearer ${process.env.MERCADOPAGO_ACCESS_TOKEN}`);
         headers.set('Content-Type', 'application/json');
+        const integratorId = String(process.env.MERCADOPAGO_INTEGRATOR_ID || DEFAULT_MP_INTEGRATOR_ID).trim();
+        if (integratorId) headers.set('X-Integrator-Id', integratorId);
         const res = await fetch(`${MP}${path}`, { ...init, headers });
         const text = await res.text();
         let data: any = null;
