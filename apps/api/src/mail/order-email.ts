@@ -66,13 +66,24 @@ export function orderConfirmationHtml(sale: any, name?: string) {
     const statusLine = scheduledText
         ? `Recibimos el pago. Tu pedido quedó <strong>programado para el ${esc(scheduledText)}</strong>.`
         : 'Recibimos el pago y ya está en cocina.';
+    const discountAmount = Math.round(Number(sale.discount) || 0);
+    const isPointsDiscount = String(sale.discountReason || '').startsWith('PUNTOS:');
+    const loyaltyEarn = Math.max(0, Math.floor(Number(shipping.loyalty?.earn) || 0));
+    const discountLine = discountAmount > 0
+        ? `<p style="margin:0 0 8px 0;font-size:14px;color:#ea580c;font-weight:700;">${isPointsDiscount ? `Canje Club Puntos: -${money(discountAmount)}` : `Descuento: -${money(discountAmount)}`}</p>`
+        : '';
+    const pointsLine = loyaltyEarn > 0
+        ? `<p style="margin:8px 0 0 0;font-size:13px;color:#c2410c;font-weight:700;">Club Puntos: sumaste +${loyaltyEarn.toLocaleString('es-CL')} pts con este pedido.</p>`
+        : '';
     return shell(`
 <p style="margin:0 0 8px 0;font-size:15px;">Hola${name ? `, ${esc(name)}` : ''}:</p>
 <p style="margin:0 0 8px 0;font-size:15px;">Tu pedido <strong>${esc(sale.code)}</strong> está confirmado.</p>
 <p style="margin:0 0 20px 0;font-size:15px;">${statusLine}</p>
 <table width="100%" cellpadding="0" cellspacing="0" style="border-top:1px solid #e5e7eb;border-bottom:1px solid #e5e7eb;margin-bottom:16px;">${rows(sale)}</table>
+${discountLine}
 <p style="margin:0 0 8px 0;font-size:14px;">${delivery}</p>
-<p style="margin:0;font-size:18px;font-weight:900;">Total pagado: ${money(sale.total)}</p>`);
+<p style="margin:0;font-size:18px;font-weight:900;">Total pagado: ${money(sale.total)}</p>
+${pointsLine}`);
 }
 
 export function orderOnTheWayHtml(sale: any, name?: string) {

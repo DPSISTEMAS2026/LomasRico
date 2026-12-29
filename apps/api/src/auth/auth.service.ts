@@ -186,12 +186,79 @@ export class AuthService implements OnModuleInit {
         };
     }
 
+    /**
+     * Asocia compras WEB hechas como invitado con el mismo correo y acredita sus puntos (4% sobre productos)
+     * de forma idempotente (solo ventas APPROVED que aún no tenían loyalty acreditado).
+     */
     private async linkGuestSales(userId: string, email: string) {
         try {
-            await (this.prisma as any).sale.updateMany({
-                where: { channel: 'WEB', userId: null, shippingData: { path: ['contact', 'email'], equals: String(email).trim().toLowerCase() } },
-                data: { userId },
+            const normalizedEmail = String(email || '').trim().toLowerCase();
+            if (!normalizedEmail) return;
+
+            const guestSales: any[] = await (this.prisma as any).sale.findMany({
+                where: {
+                    channel: 'WEB',
+                    userId: null,
+                    shippingData: { path: ['contact', 'email'], equals: normalizedEmail },
+                },
+                select: {
+                    id: true,
+                    total: true,
+                    paymentStatus: true,
+                    shippingData: true,
+                },
             });
+
+            if (guestSales.length === 0) return;
+
+            let totalEarn = 0;
+            let totalSpent = 0;
+            let totalOrders = 0;
+
+            for (const sale of guestSales) {
+                const ship = (sale.shippingData && typeof sale.shippingData === 'object')
+                    ? { ...(sale.shippingData as Record<string, any>) }
+                    : {};
+                const canCredit = sale.paymentStatus === 'APPROVED' && !ship.loyalty;
+                let earn = 0;
+                let productSubtotal = 0;
+
+                if (canCredit) {
+                    const shippingCost = Math.max(0, Number(ship.cost) || 0);
+                    productSubtotal = Math.max(0, Math.round(Number(sale.total) || 0) - shippingCost);
+                    earn = Math.floor(productSubtotal * 0.04);
+                    ship.loyalty = {
+                        redeem: 0,
+                        earn,
+                        spent: productSubtotal,
+                        creditedVia: 'guest_link',
+                    };
+                }
+
+                // Update condicional (userId: null) para evitar doble acreditación en llamadas concurrentes.
+                const claimed = await (this.prisma as any).sale.updateMany({
+                    where: { id: sale.id, userId: null },
+                    data: canCredit ? { userId, shippingData: ship } : { userId },
+                });
+
+                if (claimed.count > 0 && canCredit) {
+                    totalEarn += earn;
+                    totalSpent += productSubtotal;
+                    totalOrders += 1;
+                }
+            }
+
+            if (totalOrders > 0) {
+                await (this.prisma as any).user.update({
+                    where: { id: userId },
+                    data: {
+                        loyaltyPoints: { increment: totalEarn },
+                        pointsEarned: { increment: totalEarn },
+                        historicalOrders: { increment: totalOrders },
+                        historicalSpent: { increment: totalSpent },
+                    },
+                });
+            }
         } catch (err: unknown) {
             console.warn(`No se pudieron asociar pedidos previos de ${email}: ${err instanceof Error ? err.message : err}`);
         }
@@ -208,14 +275,17 @@ export class AuthService implements OnModuleInit {
         }
 
         // @ts-ignore
-        const updated = await (this.prisma as any).user.update({
+        let updated = await (this.prisma as any).user.update({
             where: { email },
             data: {
                 isVerified: true,
                 confirmationCode: null // Consume code
             }
         });
-        if (updated.role === 'CUSTOMER') await this.linkGuestSales(updated.id, updated.email);
+        if (updated.role === 'CUSTOMER') {
+            await this.linkGuestSales(updated.id, updated.email);
+            updated = await (this.prisma as any).user.findUnique({ where: { id: updated.id } }) || updated;
+        }
 
         return { success: true, user: this.sanitizeUser(updated) };
     }
@@ -281,7 +351,10 @@ export class AuthService implements OnModuleInit {
             });
         }
 
-        if (user.role === 'CUSTOMER') await this.linkGuestSales(user.id, user.email);
+        if (user.role === 'CUSTOMER') {
+            await this.linkGuestSales(user.id, user.email);
+            user = await (this.prisma as any).user.findUnique({ where: { id: user.id } }) || user;
+        }
 
         const jwtPayload = { sub: user.id, email: user.email, role: user.role };
         return {
@@ -333,12 +406,16 @@ export class AuthService implements OnModuleInit {
                 },
             });
 
-            if (user.role === 'CUSTOMER') await this.linkGuestSales(user.id, user.email);
+            let finalUser = user;
+            if (user.role === 'CUSTOMER') {
+                await this.linkGuestSales(user.id, user.email);
+                finalUser = await (this.prisma as any).user.findUnique({ where: { id: user.id } }) || user;
+            }
 
-            const jwtPayload = { sub: user.id, email: user.email, role: user.role };
+            const jwtPayload = { sub: finalUser.id, email: finalUser.email, role: finalUser.role };
             return {
                 accessToken: this.jwtService.sign(jwtPayload),
-                user: this.sanitizeUser(user),
+                user: this.sanitizeUser(finalUser),
             };
         } catch (error) {
             console.error('Google Auth Error:', error);

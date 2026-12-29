@@ -414,8 +414,10 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
             if (sale.userId && loyalty) {
                 const customer = await tx.user.findUnique({ where: { id: sale.userId }, select: { role: true, loyaltyPoints: true } });
                 if (customer?.role === 'CUSTOMER') {
-                    const redeem = Math.min(Math.max(0, Number(loyalty.redeem) || 0), Number(customer.loyaltyPoints) || 0);
+                    const balanceBefore = Math.max(0, Number(customer.loyaltyPoints) || 0);
+                    const redeem = Math.min(Math.max(0, Number(loyalty.redeem) || 0), balanceBefore);
                     const earn = Math.max(0, Math.floor(Number(loyalty.earn) || 0));
+                    const balanceAfter = Math.max(0, balanceBefore + earn - redeem);
                     await tx.user.update({
                         where: { id: sale.userId },
                         data: {
@@ -426,6 +428,39 @@ export class PaymentsService implements OnModuleInit, OnModuleDestroy {
                             historicalSpent: { increment: Math.max(0, Number(loyalty.spent) || 0) },
                         },
                     });
+                    const updatedShipping = {
+                        ...((sale.shippingData && typeof sale.shippingData === 'object') ? (sale.shippingData as Record<string, any>) : {}),
+                        loyalty: {
+                            ...loyalty,
+                            redeem,
+                            earn,
+                            balanceBefore,
+                            balanceAfter,
+                            appliedAt: new Date().toISOString(),
+                        },
+                    };
+                    await tx.sale.update({
+                        where: { id: orderId },
+                        data: { shippingData: updatedShipping },
+                    });
+                    if (redeem > 0) {
+                        await this.audit.log({
+                            action: 'LOYALTY_REDEEM',
+                            actorId: sale.userId,
+                            saleId: sale.id,
+                            saleCode: sale.code,
+                            amount: redeem,
+                            reason: `Canje Club Puntos (${redeem.toLocaleString('es-CL')} pts)`,
+                            details: {
+                                redeem,
+                                earn,
+                                balanceBefore,
+                                balanceAfter,
+                                totalPaid: Number(sale.total || 0),
+                                paymentMethod: paymentMethodDb,
+                            },
+                        }, tx);
+                    }
                 }
             }
 

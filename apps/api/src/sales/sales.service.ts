@@ -112,6 +112,7 @@ export class SalesService {
         }
 
         // Anti doble-click (solo cuando NO trae terminalPaymentKey; con clave de máquina ya hay lock + unicidad por clave)
+        let dedupFingerprint: string | null = null;
         if (!isPosTerminal) {
             const fingerprint = this.getSaleFingerprint(createSaleDto);
             const now = Date.now();
@@ -120,6 +121,7 @@ export class SalesService {
                 throw new ConflictException('Pedido duplicado detectado. Espera unos segundos antes de intentar de nuevo.');
             }
             this.recentSaleFingerprints.set(fingerprint, now);
+            dedupFingerprint = fingerprint;
             // Limpiar fingerprints viejos cada 100 ventas
             if (this.recentSaleFingerprints.size > 100) {
                 for (const [fp, ts] of this.recentSaleFingerprints.entries()) {
@@ -127,6 +129,8 @@ export class SalesService {
                 }
             }
         }
+
+        try {
 
         const {
             channel,
@@ -396,21 +400,45 @@ export class SalesService {
             totalAmount = Math.max(0, totalAmount - promoDiscount);
         }
 
-        // --- LOYALTY POINTS REDEMPTION (1 punto = $1 CLP) ---
-        const subtotalBeforePoints = totalAmount; // Guardamos para calcular puntos ganados
-        const { pointsToRedeem } = createSaleDto as any;
+        // --- LOYALTY POINTS REDEMPTION (1 punto = $1 CLP, mín. 1.000 pts, máx. 50% subtotal productos, no acumulable con cupón) ---
+        const LOYALTY_MIN_REDEEM = 1000;
+        const LOYALTY_MAX_PERCENT = 0.5;
+        const LOYALTY_EARN_RATE = 0.04;
+        const subtotalBeforePoints = totalAmount;
+        const rawPointsToRedeem = Math.floor(Number((createSaleDto as any).pointsToRedeem) || 0);
         let pointsRedeemed = 0;
         // En POS el userId puede ser el cajero: los puntos son solo de clientes.
         const customer = userId
             ? await this.prisma.user.findUnique({ where: { id: userId }, select: { role: true, loyaltyPoints: true } })
             : null;
         const loyaltyUserId = customer?.role === 'CUSTOMER' ? userId : undefined;
-        if (pointsToRedeem && pointsToRedeem > 0 && loyaltyUserId) {
-            if (customer && (customer as any).loyaltyPoints >= pointsToRedeem) {
-                pointsRedeemed = Math.min(pointsToRedeem, totalAmount); // No puede exceder el total
-                totalAmount = Math.max(0, totalAmount - pointsRedeemed);
+        if (rawPointsToRedeem > 0) {
+            if (!loyaltyUserId) {
+                throw new BadRequestException('Debes iniciar sesión con tu cuenta de cliente para canjear puntos');
             }
+            if (appliedPromo || rawPromoCode) {
+                throw new BadRequestException('No puedes combinar puntos con un cupón de descuento');
+            }
+            if (rawPointsToRedeem < LOYALTY_MIN_REDEEM) {
+                throw new BadRequestException(`El mínimo para canjear es de ${LOYALTY_MIN_REDEEM.toLocaleString('es-CL')} puntos`);
+            }
+            const availablePoints = Math.max(0, Math.floor(Number((customer as any).loyaltyPoints) || 0));
+            if (availablePoints < rawPointsToRedeem) {
+                throw new BadRequestException(`No tienes suficientes puntos disponibles (tienes ${availablePoints.toLocaleString('es-CL')} pts)`);
+            }
+            const maxBySubtotal = Math.floor(subtotalBeforePoints * LOYALTY_MAX_PERCENT);
+            if (maxBySubtotal < LOYALTY_MIN_REDEEM) {
+                throw new BadRequestException('Tu pedido debe ser de al menos $2.000 en productos para canjear puntos');
+            }
+            if (rawPointsToRedeem > maxBySubtotal) {
+                throw new BadRequestException(`Puedes canjear hasta ${maxBySubtotal.toLocaleString('es-CL')} puntos (50% del subtotal de productos)`);
+            }
+            pointsRedeemed = rawPointsToRedeem;
+            discountValue += pointsRedeemed;
+            totalAmount = Math.max(0, totalAmount - pointsRedeemed);
         }
+        const loyaltyEarnBase = Math.max(0, subtotalBeforePoints - pointsRedeemed);
+        const loyaltyPointsToEarn = Math.floor(loyaltyEarnBase * LOYALTY_EARN_RATE);
 
         // Propina de caja: sobre el consumo (sin despacho). Como en salón, no es venta: va fuera del total y de la caja.
         const posOperator = channel === 'POS' ? (createSaleDto as any).operator as { id: string } | undefined : undefined;
@@ -480,7 +508,7 @@ export class SalesService {
         const strictInventory = await isStrictInventoryEnabled(this.prisma);
 
         // Transaction (timeout extendido para pedidos con modificadores dinámicos)
-        return this.prisma.$transaction(async (tx: any) => {
+        return await this.prisma.$transaction(async (tx: any) => {
             if (terminalPayment?.key) {
                 // Lock transaccional por clave de máquina: serializa carrera entre el celular y el watcher del servidor.
                 await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${terminalPayment.key}))`;
@@ -600,7 +628,7 @@ export class SalesService {
                     status: initialStatus || 'CONFIRMED',
                     userId: userId || undefined,
                     shippingData: loyaltyUserId && (initialStatus || 'CONFIRMED') === 'PENDING'
-                        ? { ...(mergedShipping || {}), loyalty: { redeem: pointsRedeemed, earn: Math.floor(subtotalBeforePoints * 0.04), spent: subtotalBeforePoints } }
+                        ? { ...(mergedShipping || {}), loyalty: { redeem: pointsRedeemed, earn: loyaltyPointsToEarn, spent: loyaltyEarnBase } }
                         : mergedShipping || undefined,
                     code: uniqueCode,
                     paymentMethod: (savedMethod === 'MP' ? 'MERCADO_PAGO' : savedMethod) as any,
@@ -612,7 +640,9 @@ export class SalesService {
                         : (discountType || 'FIXED'),
                     discountReason: appliedPromo
                         ? `CUPON:${appliedPromo.code}`
-                        : ((createSaleDto as any).discountReason || (discountValue > 0 ? 'POS Discount' : null)),
+                        : (pointsRedeemed > 0
+                            ? `PUNTOS:${pointsRedeemed}`
+                            : ((createSaleDto as any).discountReason || (discountValue > 0 ? 'POS Discount' : null))),
                     note: (createSaleDto as any).note,
                     fulfillmentType: fulfillmentType || (channel === 'WEB' && shippingData ? 'DELIVERY' : 'TAKEAWAY'),
                     tableId: tableId || undefined,
@@ -778,8 +808,8 @@ export class SalesService {
                     });
                 }
 
-                // 2) Acreditar 4% de puntos sobre subtotal de productos
-                const pointsToCredit = Math.floor(subtotalBeforePoints * 0.04);
+                // 2) Acreditar 4% de puntos sobre subtotal neto pagado en productos
+                const pointsToCredit = loyaltyPointsToEarn;
                 if (pointsToCredit > 0) {
                     await tx.user.update({
                         where: { id: loyaltyUserId },
@@ -787,7 +817,7 @@ export class SalesService {
                             loyaltyPoints: { increment: pointsToCredit },
                             pointsEarned: { increment: pointsToCredit },
                             historicalOrders: { increment: 1 },
-                            historicalSpent: { increment: subtotalBeforePoints }
+                            historicalSpent: { increment: loyaltyEarnBase }
                         }
                     });
                 }
@@ -806,6 +836,12 @@ export class SalesService {
             }
             return sale;
         });
+        } catch (err) {
+            if (dedupFingerprint) {
+                this.recentSaleFingerprints.delete(dedupFingerprint);
+            }
+            throw err;
+        }
     }
 
     /** Estado de pago para el regreso del checkout. Sin datos del cliente. */

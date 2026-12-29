@@ -55,10 +55,12 @@ export const SHIPPING = {
 // ─── Loyalty ───────────────────────────────────────────────
 
 export const LOYALTY = {
-    /** Points earned per CLP spent */
-    pointsPerCLP: 0.01,
+    /** Points earned per CLP spent on products (4%) */
+    pointsPerCLP: 0.04,
     /** Minimum points for redemption */
-    minRedemption: 500,
+    minRedemption: 1000,
+    /** Maximum share of product subtotal payable with points (50%) */
+    maxRedemptionPercent: 0.5,
     /** CLP value per point when redeeming */
     redemptionValue: 1,
 } as const;

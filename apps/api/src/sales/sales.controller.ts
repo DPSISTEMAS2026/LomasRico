@@ -112,12 +112,15 @@ export class SalesController {
             : '';
         const note = String(body.note || '').trim().slice(0, 200);
         const promotionCode = String(body.promotionCode || '').trim().toUpperCase().slice(0, 40) || undefined;
+        const rawPointsToRedeem = Math.floor(Number(body.pointsToRedeem) || 0);
+        const pointsToRedeem = user?.role === 'CUSTOMER' && rawPointsToRedeem > 0 ? rawPointsToRedeem : undefined;
         return this.salesService.create({
             channel: 'WEB',
             items: body.items,
             userId: user?.role === 'CUSTOMER' ? user.userId : undefined,
             fulfillmentType: address ? 'DELIVERY' : 'TAKEAWAY',
             promotionCode,
+            pointsToRedeem,
             shippingData: address
                 ? {
                     address,

@@ -3,12 +3,13 @@
 import { useEffect, useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useRouter } from 'next/navigation';
-import { User, Phone, Mail, Loader2, ArrowLeft, Copy, BarChart3, Save, MapPin, Trash2, Home, Plus } from 'lucide-react';
+import { User, Phone, Mail, Loader2, ArrowLeft, Copy, BarChart3, Save, MapPin, Trash2, Home, Plus, Sparkles } from 'lucide-react';
+import { LOYALTY } from '@lomasrico/shared-types';
 import { getUserAddresses, addUserAddress } from '../../services/api';
 import AddressAutocomplete from '../../components/common/AddressAutocomplete';
 
 export default function ProfilePage() {
-    const { user, isLoggedIn, loading: authLoading, updateProfile, changePassword, logout } = useAuth();
+    const { user, isLoggedIn, loading: authLoading, refreshUser, updateProfile, changePassword, logout } = useAuth();
     const router = useRouter();
     const [loading, setLoading] = useState(false);
     const [msg, setMsg] = useState('');
@@ -27,6 +28,12 @@ export default function ProfilePage() {
     const [showPassForm, setShowPassForm] = useState(false);
     const [currentPassword, setCurrentPassword] = useState('');
     const [newPassword, setNewPassword] = useState('');
+
+    useEffect(() => {
+        if (isLoggedIn) {
+            void refreshUser();
+        }
+    }, [isLoggedIn, refreshUser]);
 
     useEffect(() => {
         if (!authLoading && !isLoggedIn) {
@@ -145,6 +152,24 @@ export default function ProfilePage() {
                     </div>
 
                     <div className="p-6 md:p-8 space-y-6">
+                        {/* Club Puntos */}
+                        <div className="bg-gradient-to-br from-orange-50 to-amber-50 p-4 rounded-2xl border border-orange-200 shadow-sm space-y-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                                <p className="text-[10px] font-black uppercase text-orange-600 tracking-widest flex items-center gap-1.5 italic">
+                                    <Sparkles size={14} /> Club Puntos
+                                </p>
+                                <span className="text-[10px] font-black uppercase text-orange-700 bg-white/80 px-2.5 py-0.5 rounded-full border border-orange-200">
+                                    1 pt = $1 CLP
+                                </span>
+                            </div>
+                            <p className="text-3xl font-black italic tracking-tighter text-orange-950 leading-none">
+                                {Number((user as any).loyaltyPoints || 0).toLocaleString('es-CL')} pts
+                            </p>
+                            <p className="text-[11px] font-semibold text-orange-900/80 leading-snug">
+                                Sumas {Math.round(LOYALTY.pointsPerCLP * 100)}% en cada compra web. Puedes canjear desde {LOYALTY.minRedemption.toLocaleString('es-CL')} pts hasta el {Math.round(LOYALTY.maxRedemptionPercent * 100)}% de tu pedido (no acumulable con cupones).
+                            </p>
+                        </div>
+
                         {/* ID Section for Automation */}
                         <div className="bg-orange-50 p-4 rounded-2xl border border-orange-100 group relative shadow-sm">
                             <p className="text-[9px] font-black uppercase text-orange-500 tracking-widest mb-1 italic">Identificador Único</p>

@@ -151,6 +151,21 @@ export async function forgotPassword(emailOrPhone: string) {
     return data;
 }
 
+export async function fetchCurrentUser(token: string) {
+    const res = await fetch(`${API_URL}/auth/me`, {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: 'no-store',
+    });
+    if (res.status === 401 || res.status === 403) {
+        const err: any = new Error('Sesión expirada');
+        err.status = res.status;
+        throw err;
+    }
+    if (!res.ok) throw new Error('Error al obtener perfil');
+    const data = await res.json();
+    return data?.user || null;
+}
+
 export async function updateUserProfile(token: string, data: any) {
     const res = await fetch(`${API_URL}/auth/profile`, {
         method: 'POST',
@@ -241,7 +256,7 @@ export async function validatePromotionCode(params: {
     return data;
 }
 
-export async function createSale(items: any[], options: { channel?: string, status?: string, userId?: string, shippingData?: any, scheduledFor?: string, promotionCode?: string, contact?: { name: string, phone: string, email: string, marketing?: boolean } } = {}) {
+export async function createSale(items: any[], options: { channel?: string, status?: string, userId?: string, shippingData?: any, scheduledFor?: string, promotionCode?: string, pointsToRedeem?: number, contact?: { name: string, phone: string, email: string, marketing?: boolean } } = {}) {
     const payload = {
         channel: options.channel || 'WEB',
         items: items.map(i => ({

@@ -22,7 +22,7 @@ function SuccessContent() {
     const [confirmNote, setConfirmNote] = useState('');
 
     const { clearCart } = useCart();
-    const { isLoggedIn } = useAuth();
+    const { isLoggedIn, refreshUser } = useAuth();
 
     useEffect(() => {
         if (rejected) {
@@ -69,6 +69,11 @@ function SuccessContent() {
                 }, orderId || paymentId || tuuRef || stored?.orderId || 'purchase');
             }
         }
+
+        // Refrescar saldo de Club Puntos (y reintentar tras unos segundos por si el webhook tarda)
+        void refreshUser();
+        const t = setTimeout(() => { void refreshUser(); }, 2500);
+        return () => clearTimeout(t);
     }, []);
 
     if (rejected) return null;

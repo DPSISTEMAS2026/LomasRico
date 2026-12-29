@@ -495,6 +495,62 @@ export class KitchenService {
                 data: { type: 'CANCELLED_SALE', description: `[CANCELADA] Venta ${sale.code || ''}` },
             });
 
+            // Revertir puntos canjeados/ganados si la venta pagada tenía movimientos de Club Puntos
+            const saleShipping = (sale.shippingData && typeof sale.shippingData === 'object')
+                ? (sale.shippingData as Record<string, any>)
+                : null;
+            const loyalty = saleShipping?.loyalty;
+            if (sale.paymentStatus === 'APPROVED' && sale.userId && loyalty && !loyalty.reversedAt) {
+                const customer = await tx.user.findUnique({
+                    where: { id: sale.userId },
+                    select: { role: true, loyaltyPoints: true, pointsUsed: true, pointsEarned: true, historicalOrders: true, historicalSpent: true },
+                });
+                if (customer?.role === 'CUSTOMER') {
+                    const redeem = Math.max(0, Math.floor(Number(loyalty.redeem) || 0));
+                    const earn = Math.max(0, Math.floor(Number(loyalty.earn) || 0));
+                    const spent = Math.max(0, Number(loyalty.spent) || 0);
+                    const balanceBefore = Math.max(0, Number(customer.loyaltyPoints) || 0);
+                    const balanceAfter = Math.max(0, balanceBefore + redeem - earn);
+                    await tx.user.update({
+                        where: { id: sale.userId },
+                        data: {
+                            loyaltyPoints: balanceAfter,
+                            pointsUsed: Math.max(0, Number(customer.pointsUsed || 0) - redeem),
+                            pointsEarned: Math.max(0, Number(customer.pointsEarned || 0) - earn),
+                            historicalOrders: Math.max(0, Number(customer.historicalOrders || 0) - 1),
+                            historicalSpent: Math.max(0, Number(customer.historicalSpent || 0) - spent),
+                        },
+                    });
+                    await tx.sale.update({
+                        where: { id: sale.id },
+                        data: {
+                            shippingData: {
+                                ...saleShipping,
+                                loyalty: { ...loyalty, reversedAt: new Date().toISOString() },
+                            },
+                        },
+                    });
+                    if (redeem > 0 || earn > 0) {
+                        await this.audit.log({
+                            action: 'LOYALTY_REVERT',
+                            actorId: approval.actorId,
+                            approver: approval.approver,
+                            saleId: sale.id,
+                            saleCode: sale.code,
+                            amount: redeem,
+                            reason: approval.reason,
+                            details: {
+                                customerId: sale.userId,
+                                redeemedReturned: redeem,
+                                earnedReverted: earn,
+                                balanceBefore,
+                                balanceAfter,
+                            },
+                        }, tx);
+                    }
+                }
+            }
+
             return updatedTicket;
         });
     }

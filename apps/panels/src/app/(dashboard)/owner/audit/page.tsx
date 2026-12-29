@@ -10,6 +10,8 @@ const ACTION_LABEL: Record<string, string> = {
     BATCH_CANCEL: 'Tanda anulada',
     ITEM_VOID: 'Producto quitado',
     DISCOUNT: 'Descuento',
+    LOYALTY_REDEEM: 'Canje Club Puntos',
+    LOYALTY_REVERT: 'Puntos revertidos',
     CASH_WITHDRAWAL: 'Retiro de caja',
     CASH_EXPENSE: 'Gasto de caja',
     SHIFT_CLOSE: 'Cierre de turno',
@@ -24,6 +26,8 @@ const ACTION_COLOR: Record<string, string> = {
     BATCH_CANCEL: 'bg-red-50 text-red-700',
     ITEM_VOID: 'bg-amber-50 text-amber-800',
     DISCOUNT: 'bg-blue-50 text-blue-800',
+    LOYALTY_REDEEM: 'bg-orange-50 text-orange-800',
+    LOYALTY_REVERT: 'bg-amber-50 text-amber-800',
     CASH_WITHDRAWAL: 'bg-slate-100 text-slate-900',
     CASH_EXPENSE: 'bg-slate-100 text-slate-900',
     SHIFT_CLOSE: 'bg-emerald-50 text-emerald-800',
@@ -45,6 +49,10 @@ function describe(log: any): string {
             return `${d.label || ''}${items ? ` · ${items}` : ''}${d.paid ? ' · estaba pagado' : ''}`;
         case 'SHIFT_CLOSE':
             return `Esperado ${money(d.expectedCash)} · contado ${money(d.counted)}`;
+        case 'LOYALTY_REDEEM':
+            return `Canjeados ${Number(d.redeem || 0).toLocaleString('es-CL')} pts${d.earn ? ` · ganados +${Number(d.earn).toLocaleString('es-CL')} pts` : ''} · saldo ${Number(d.balanceBefore || 0).toLocaleString('es-CL')} → ${Number(d.balanceAfter || 0).toLocaleString('es-CL')} pts`;
+        case 'LOYALTY_REVERT':
+            return `Devueltos +${Number(d.redeemedReturned || 0).toLocaleString('es-CL')} pts · quitados -${Number(d.earnedReverted || 0).toLocaleString('es-CL')} pts · saldo ${Number(d.balanceBefore || 0).toLocaleString('es-CL')} → ${Number(d.balanceAfter || 0).toLocaleString('es-CL')} pts`;
         default:
             return '';
     }

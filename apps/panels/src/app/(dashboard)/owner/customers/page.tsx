@@ -225,7 +225,7 @@ export default function CustomersPage() {
                             Aviso de reapertura
                         </h2>
                         <p className="text-slate-900 text-xs md:text-sm font-medium mt-1 max-w-2xl">
-                            Canje de puntos queda apagado. Cuando quieras, sincronizamos la lista y mandamos el correo del nuevo sitio y los puntos.
+                            Canje de puntos activo en la web (mín. 1.000 pts, máx. 50% por pedido). Cuando quieras, sincronizamos la lista y mandamos el correo de novedades y puntos.
                         </p>
                     </div>
                     <div className={`px-3 py-1.5 rounded-full text-[9px] font-black uppercase tracking-widest italic ${brevo?.readyToSend ? 'bg-emerald-50 text-emerald-600' : brevo?.configured ? 'bg-amber-50 text-amber-600' : 'bg-amber-50 text-amber-600'}`}>
@@ -319,7 +319,9 @@ export default function CustomersPage() {
                         </div>
                         <div className="text-right shrink-0">
                             <p className="text-sm font-black italic text-slate-900">${Number(customer.historicalSpent || 0).toLocaleString('es-CL')}</p>
-                            <p className="text-[9px] font-black uppercase text-slate-800">{customer.historicalOrders || 0} ped.</p>
+                            <p className="text-[9px] font-black uppercase text-slate-800">
+                                {customer.historicalOrders || 0} ped. · <span className="text-orange-600">{Number(customer.loyaltyPoints || 0).toLocaleString('es-CL')} pts</span>
+                            </p>
                         </div>
                         <button
                             type="button"

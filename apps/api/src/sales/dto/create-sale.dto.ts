@@ -23,5 +23,6 @@ export class CreateSaleDto {
     discount?: number;
     discountType?: 'PERCENT' | 'FIXED';
     promotionCode?: string;
+    pointsToRedeem?: number;
     note?: string;
 }

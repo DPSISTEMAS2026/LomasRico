@@ -7,10 +7,10 @@ import { CHECKOUT_CONTACT } from './AuthModal';
 import { useAuth } from '../../context/AuthContext';
 import { useCart } from '../../context/CartContext';
 import { useTableSession } from '../../context/TableSessionContext';
-import { CheckCircle2, MapPin, Plus, Loader2, ShoppingBag, X, Trash2, ArrowRight, Store, Truck, LogIn, ChevronLeft, ChevronRight as ChevronRightIcon, Instagram, Clock, Tag } from 'lucide-react';
+import { CheckCircle2, MapPin, Plus, Loader2, ShoppingBag, X, Trash2, ArrowRight, Store, Truck, LogIn, ChevronLeft, ChevronRight as ChevronRightIcon, Instagram, Clock, Tag, Sparkles } from 'lucide-react';
 import AddressAutocomplete from '../common/AddressAutocomplete';
 import { initMercadoPago, Wallet } from '@mercadopago/sdk-react';
-import { cleanModifierLabel, CLOUDINARY_THUMB, cloudinaryTransform, LOCATION, packChoiceFromModifiers, saleLineTitle } from '@lomasrico/shared-types';
+import { cleanModifierLabel, CLOUDINARY_THUMB, cloudinaryTransform, LOCATION, LOYALTY, packChoiceFromModifiers, saleLineTitle } from '@lomasrico/shared-types';
 import { quietError } from '../../lib/quietLog';
 import { rememberPurchase, trackMeta } from '../../lib/metaPixel';
 import { FALLBACK_PRODUCT_IMAGE, resolveProductImage } from '../../lib/productImage';
@@ -127,7 +127,7 @@ if (typeof window !== 'undefined' && USES_MERCADO_PAGO && MP_PUBLIC_KEY) {
 }
 
 export default function CheckoutModal({ isOpen, onClose, total }: Props) {
-    const { user, isLoggedIn } = useAuth();
+    const { user, isLoggedIn, refreshUser } = useAuth();
     const { items, clearCart, removeFromCart, updateQuantity } = useCart();
     const { session: tableSession } = useTableSession();
     const dineIn = !!tableSession;
@@ -171,6 +171,8 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
     const [appliedPromo, setAppliedPromo] = useState<ValidatedPromotion | null>(null);
     const [promoLoading, setPromoLoading] = useState(false);
     const [promoError, setPromoError] = useState('');
+    const [usePoints, setUsePoints] = useState(false);
+    const [pointsInput, setPointsInput] = useState('');
     const closed = !dineIn && !!store && (!store.open || !store.ordersEnabled);
     const closedByHours = closed && !!store?.ordersEnabled;
     const closedByOwner = closed && store && !store.ordersEnabled;
@@ -208,6 +210,7 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
 
     useEffect(() => {
         if (isOpen && !dineIn) {
+            if (isLoggedIn) void refreshUser();
             getStoreStatus().then((s) => {
                 if (!s) return;
                 const isClosed = !s.open || !s.ordersEnabled;
@@ -229,8 +232,10 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
             setStep(1);
             setErrorMsg('');
             setPreferenceId(null);
+            setUsePoints(false);
+            setPointsInput('');
         }
-    }, [isOpen, dineIn]);
+    }, [isOpen, dineIn, isLoggedIn, refreshUser]);
 
     useEffect(() => {
         if (!user) return;
@@ -423,8 +428,51 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
     const baseShipping = deliveryType === 'delivery' ? (Number(shippingQuote?.cost) || 0) : 0;
     const effectiveShipping = appliedPromo?.freeShipping ? 0 : baseShipping;
     const promoDiscount = appliedPromo?.discountAmount || 0;
-    const finalTotal = Math.max(0, total - promoDiscount) + effectiveShipping;
-    const canPay = (deliveryType === 'pickup') || (status === 'ready');
+
+    // Club Puntos: 1 pt = $1 CLP, mín. 1.000 pts, máx. 50% del subtotal de productos, no acumulable con cupón
+    const availablePoints = isLoggedIn ? Math.max(0, Math.floor(Number((user as any)?.loyaltyPoints) || 0)) : 0;
+    const maxPointsByOrder = Math.floor(total * LOYALTY.maxRedemptionPercent);
+    const maxRedeemablePoints = Math.min(availablePoints, maxPointsByOrder);
+    const canRedeemPoints = isLoggedIn && !appliedPromo && availablePoints >= LOYALTY.minRedemption && maxRedeemablePoints >= LOYALTY.minRedemption;
+    const parsedPointsInput = Math.floor(Number(String(pointsInput).replace(/\D/g, '')) || 0);
+    const pointsError = usePoints && canRedeemPoints
+        ? parsedPointsInput < LOYALTY.minRedemption
+            ? `Mínimo ${LOYALTY.minRedemption.toLocaleString('es-CL')} pts para canjear`
+            : parsedPointsInput > maxRedeemablePoints
+                ? `Puedes canjear hasta ${maxRedeemablePoints.toLocaleString('es-CL')} pts en este pedido (máx. 50%)`
+                : ''
+        : '';
+    const appliedPoints = usePoints && canRedeemPoints && !pointsError ? parsedPointsInput : 0;
+    const netProductsTotal = Math.max(0, total - promoDiscount - appliedPoints);
+    const finalTotal = netProductsTotal + effectiveShipping;
+    const pointsToEarnPreview = isLoggedIn ? Math.floor(netProductsTotal * LOYALTY.pointsPerCLP) : 0;
+    const canPay = ((deliveryType === 'pickup') || (status === 'ready')) && !pointsError;
+
+    const toggleUsePoints = () => {
+        if (!canRedeemPoints) return;
+        if (usePoints) {
+            setUsePoints(false);
+            setPointsInput('');
+            setPreferenceId(null);
+        } else {
+            setUsePoints(true);
+            setPointsInput(String(maxRedeemablePoints));
+            setPreferenceId(null);
+            setErrorMsg('');
+        }
+    };
+
+    useEffect(() => {
+        if (!usePoints) return;
+        if (!canRedeemPoints) {
+            setUsePoints(false);
+            setPointsInput('');
+            return;
+        }
+        if (parsedPointsInput > maxRedeemablePoints) {
+            setPointsInput(String(maxRedeemablePoints));
+        }
+    }, [usePoints, canRedeemPoints, maxRedeemablePoints, parsedPointsInput]);
 
     const handleApplyPromo = async () => {
         const code = promoInput.trim().toUpperCase();
@@ -444,6 +492,8 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
             });
             setAppliedPromo(validated);
             setPromoInput(validated.code);
+            setUsePoints(false);
+            setPointsInput('');
             setPreferenceId(null);
         } catch (e: any) {
             setAppliedPromo(null);
@@ -569,6 +619,10 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
             setErrorMsg('Completa tu nombre, teléfono y correo');
             return;
         }
+        if (usePoints && pointsError) {
+            setErrorMsg(pointsError);
+            return;
+        }
 
         setLoading(true);
         setStatus('paying');
@@ -584,6 +638,7 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
             const sale = await createSale(items, {
                 contact,
                 promotionCode: appliedPromo?.code,
+                pointsToRedeem: appliedPoints > 0 ? appliedPoints : undefined,
                 scheduledFor: scheduledIso || undefined,
                 shippingData: deliveryType === 'delivery' ? {
                     address: address,
@@ -1369,6 +1424,88 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
                         </div>
                     )}
 
+                    {isLoggedIn && (
+                        <div className={`rounded-2xl border p-3.5 space-y-2.5 transition-colors ${usePoints ? 'bg-orange-50/70 border-orange-300' : 'bg-white border-slate-200'}`}>
+                            <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-2 min-w-0">
+                                    <div className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${usePoints ? 'bg-[#f2642e] text-white' : 'bg-orange-50 text-[#f2642e]'}`}>
+                                        <Sparkles size={15} />
+                                    </div>
+                                    <div className="min-w-0">
+                                        <p className="text-xs font-black uppercase tracking-wide text-slate-900 leading-tight">Club Puntos</p>
+                                        <p className="text-[11px] font-bold text-orange-700 leading-tight">
+                                            Saldo: {availablePoints.toLocaleString('es-CL')} pts (${availablePoints.toLocaleString('es-CL')})
+                                        </p>
+                                    </div>
+                                </div>
+                                {canRedeemPoints && (
+                                    <button
+                                        type="button"
+                                        onClick={toggleUsePoints}
+                                        className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider shrink-0 transition-colors ${usePoints
+                                            ? 'bg-slate-900 text-white hover:bg-slate-700'
+                                            : 'bg-[#f2642e] text-white hover:bg-[#d9501d]'}`}
+                                    >
+                                        {usePoints ? 'Quitar' : 'Canjear'}
+                                    </button>
+                                )}
+                            </div>
+
+                            {appliedPromo ? (
+                                <p className="text-[11px] font-semibold text-slate-600">
+                                    Tienes un cupón aplicado. Los puntos no son acumulables con cupones de descuento.
+                                </p>
+                            ) : availablePoints < LOYALTY.minRedemption ? (
+                                <p className="text-[11px] font-semibold text-slate-600">
+                                    Te faltan {(LOYALTY.minRedemption - availablePoints).toLocaleString('es-CL')} pts para canjear (mínimo {LOYALTY.minRedemption.toLocaleString('es-CL')} pts).
+                                </p>
+                            ) : maxPointsByOrder < LOYALTY.minRedemption ? (
+                                <p className="text-[11px] font-semibold text-slate-600">
+                                    Agrega al menos ${(LOYALTY.minRedemption * 2).toLocaleString('es-CL')} en productos para canjear puntos (máx. {Math.round(LOYALTY.maxRedemptionPercent * 100)}%).
+                                </p>
+                            ) : usePoints ? (
+                                <div className="space-y-1.5 pt-1 border-t border-orange-200/70">
+                                    <div className="flex items-center gap-2">
+                                        <input
+                                            type="number"
+                                            inputMode="numeric"
+                                            min={LOYALTY.minRedemption}
+                                            max={maxRedeemablePoints}
+                                            step={100}
+                                            value={pointsInput}
+                                            onChange={(e) => {
+                                                setPointsInput(e.target.value.replace(/[^\d]/g, ''));
+                                                setPreferenceId(null);
+                                            }}
+                                            className="min-w-0 flex-1 bg-white rounded-xl px-3 py-2 text-sm font-black text-slate-900 border border-orange-200 outline-none focus:border-[#f2642e]"
+                                        />
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setPointsInput(String(maxRedeemablePoints));
+                                                setPreferenceId(null);
+                                            }}
+                                            className="px-3 py-2 rounded-xl bg-white border border-orange-200 text-[10px] font-black uppercase tracking-wider text-orange-700 hover:bg-orange-100 shrink-0"
+                                        >
+                                            Máx ({maxRedeemablePoints.toLocaleString('es-CL')})
+                                        </button>
+                                    </div>
+                                    {pointsError ? (
+                                        <p className="text-[11px] font-bold text-red-600">{pointsError}</p>
+                                    ) : (
+                                        <p className="text-[11px] font-semibold text-orange-900/80">
+                                            Descuento: -${appliedPoints.toLocaleString('es-CL')} · Máx. {Math.round(LOYALTY.maxRedemptionPercent * 100)}% del subtotal (no cubre envío).
+                                        </p>
+                                    )}
+                                </div>
+                            ) : (
+                                <p className="text-[11px] font-semibold text-slate-600">
+                                    Puedes usar hasta {maxRedeemablePoints.toLocaleString('es-CL')} pts (-${maxRedeemablePoints.toLocaleString('es-CL')}) en este pedido.
+                                </p>
+                            )}
+                        </div>
+                    )}
+
                     <div className="bg-white p-4 rounded-2xl border border-slate-200 space-y-1.5">
                         <div className="flex justify-between text-xs font-bold uppercase text-slate-700">
                             <span>Subtotal</span>
@@ -1378,6 +1515,12 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
                             <div className="flex justify-between text-xs font-bold uppercase text-emerald-700">
                                 <span>Descuento ({appliedPromo?.code})</span>
                                 <span>-${promoDiscount.toLocaleString('es-CL')}</span>
+                            </div>
+                        )}
+                        {appliedPoints > 0 && (
+                            <div className="flex justify-between text-xs font-bold uppercase text-[#f2642e]">
+                                <span>Canje Club Puntos ({appliedPoints.toLocaleString('es-CL')} pts)</span>
+                                <span>-${appliedPoints.toLocaleString('es-CL')}</span>
                             </div>
                         )}
                         <div className="flex justify-between text-xs font-bold uppercase text-slate-700">
@@ -1398,6 +1541,11 @@ export default function CheckoutModal({ isOpen, onClose, total }: Props) {
                             <span className="text-xs font-black uppercase text-slate-900">Total a Pagar</span>
                             <span className="text-3xl font-[900] text-[#f2642e] tracking-tighter leading-none">${finalTotal.toLocaleString('es-CL')}</span>
                         </div>
+                        {isLoggedIn && pointsToEarnPreview > 0 && (
+                            <p className="text-[10px] font-bold text-orange-700 text-right pt-1">
+                                Con esta compra sumas +{pointsToEarnPreview.toLocaleString('es-CL')} pts (4%)
+                            </p>
+                        )}
                     </div>
 
                     {preferenceId && (

@@ -1,12 +1,13 @@
 'use client';
 
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { User } from '../types';
 
 import {
     loginWithGoogle as apiLoginWithGoogle,
     loginWithEmail as apiLoginWithEmail,
     registerUser as apiRegisterUser,
+    fetchCurrentUser,
     updateUserProfile,
     verifyEmail as apiVerifyEmail,
     changeUserPassword
@@ -26,6 +27,7 @@ interface AuthContextType {
     loginWithEmail: (data: any) => Promise<void>;
     register: (data: any) => Promise<any>;
     verifyEmail: (email: string, code: string) => Promise<void>;
+    refreshUser: () => Promise<User | null>;
     updateProfile: (data: any) => Promise<void>;
     changePassword: (data: any) => Promise<void>;
     logout: () => void;
@@ -37,6 +39,27 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
     const [user, setUser] = useState<User | null>(null);
     const [loading, setLoading] = useState(true);
+
+    const refreshUser = useCallback(async (): Promise<User | null> => {
+        const token = typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEY_TOKEN) : null;
+        if (!token) return null;
+        try {
+            const fresh = await fetchCurrentUser(token);
+            if (fresh) {
+                setUser(fresh);
+                localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(fresh));
+                return fresh;
+            }
+            return null;
+        } catch (err: any) {
+            if (err?.status === 401 || err?.status === 403) {
+                setUser(null);
+                localStorage.removeItem(STORAGE_KEY_USER);
+                localStorage.removeItem(STORAGE_KEY_TOKEN);
+            }
+            return null;
+        }
+    }, []);
 
     useEffect(() => {
         // LIMPIEZA DE SEGURIDAD: Borrar cualquier sesión del panel interno que 
@@ -55,6 +78,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             }
         }
         setLoading(false);
+        void refreshUser();
 
         // Load Google Identity Services script
         const script = document.createElement('script');
@@ -66,7 +90,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return () => {
             document.body.removeChild(script);
         };
-    }, []);
+    }, [refreshUser]);
 
     const loginWithGoogle = async (token: string) => {
         try {
@@ -111,7 +135,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const verifyEmail = async (email: string, code: string) => {
         try {
-            await apiVerifyEmail(email, code);
+            const res = await apiVerifyEmail(email, code);
+            if (res?.user) {
+                setUser(res.user);
+                localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(res.user));
+            }
         } catch (error) {
             throw error;
         }
@@ -155,6 +183,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             loginWithEmail,
             register,
             verifyEmail,
+            refreshUser,
             updateProfile,
             changePassword,
             logout,
