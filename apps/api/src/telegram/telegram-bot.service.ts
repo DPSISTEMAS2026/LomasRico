@@ -5,6 +5,7 @@ import { InventoryAlertsService } from '../inventory-v2/inventory-alerts.service
 import { ShiftsService } from '../shifts/shifts.service';
 import { StoreSettingsService } from '../store-settings/store-settings.service';
 import { TelegramBotCommandDef, TelegramNotifierService } from './telegram-notifier.service';
+import { TelegramOrdersService } from './telegram-orders.service';
 import { TelegramStoreService } from './telegram-store.service';
 import {
     channelLabel,
@@ -20,6 +21,9 @@ import {
 } from './telegram-time';
 
 const BOT_COMMANDS: TelegramBotCommandDef[] = [
+    { command: 'pedidos', description: 'Pedidos de hoy (programados, cocina, reparto, entregados)' },
+    { command: 'pedido', description: 'Buscar pedido por código, nombre o teléfono + repartidor' },
+    { command: 'reparto', description: 'Deliveries activos y estado en vivo del repartidor' },
     { command: 'hoy', description: 'Ventas del día (Web, POS, Salón y top platos)' },
     { command: 'caja', description: 'Turno abierto y efectivo esperado en cajón' },
     { command: 'cierre', description: 'Último cierre de caja y diferencia' },
@@ -44,6 +48,7 @@ export class TelegramBotService implements OnModuleInit {
         private readonly prisma: PrismaService,
         private readonly notifier: TelegramNotifierService,
         private readonly store: TelegramStoreService,
+        private readonly orders: TelegramOrdersService,
         private readonly shifts: ShiftsService,
         private readonly inventoryAlerts: InventoryAlertsService,
         private readonly storeSettings: StoreSettingsService,
@@ -177,6 +182,21 @@ export class TelegramBotService implements OnModuleInit {
             case '/help':
                 await this.notifier.sendMessage(this.buildHelpMessage(), replyOpts);
                 return;
+            case '/pedidos': {
+                const view = await this.orders.buildTodayOrdersView();
+                await this.notifier.sendMessage(view.text, { ...replyOpts, replyMarkup: view.replyMarkup });
+                return;
+            }
+            case '/pedido': {
+                const view = await this.orders.searchOrderView(args);
+                await this.notifier.sendMessage(view.text, { ...replyOpts, replyMarkup: view.replyMarkup });
+                return;
+            }
+            case '/reparto': {
+                const view = await this.orders.buildActiveDeliveriesView();
+                await this.notifier.sendMessage(view.text, { ...replyOpts, replyMarkup: view.replyMarkup });
+                return;
+            }
             case '/hoy':
                 await this.notifier.sendMessage(await this.buildTodayReport(), replyOpts);
                 return;
@@ -239,6 +259,33 @@ export class TelegramBotService implements OnModuleInit {
         const target = parts[2];
 
         try {
+            if (scope === 'ord') {
+                if (action === 'view' && target) {
+                    await this.notifier.answerCallbackQuery(cbId, 'Consultando estado en vivo…');
+                    const view = await this.orders.buildOrderDetailView(target);
+                    if (messageId) {
+                        await this.notifier.editMessageText(chatId, messageId, view.text, view.replyMarkup);
+                    }
+                    return;
+                }
+                if (action === 'list') {
+                    await this.notifier.answerCallbackQuery(cbId, 'Actualizado');
+                    const view = await this.orders.buildTodayOrdersView();
+                    if (messageId) {
+                        await this.notifier.editMessageText(chatId, messageId, view.text, view.replyMarkup);
+                    }
+                    return;
+                }
+                if (action === 'rep') {
+                    await this.notifier.answerCallbackQuery(cbId, 'Consultando reparto en vivo…');
+                    const view = await this.orders.buildActiveDeliveriesView();
+                    if (messageId) {
+                        await this.notifier.editMessageText(chatId, messageId, view.text, view.replyMarkup);
+                    }
+                    return;
+                }
+            }
+
             if (scope === 'buy' && action === 'done' && target) {
                 const ok = await this.store.markBuyItemDone(target, who);
                 await this.notifier.answerCallbackQuery(cbId, ok ? '✅ Marcado como comprado' : 'Ya estaba tachado');
@@ -346,6 +393,11 @@ export class TelegramBotService implements OnModuleInit {
     private buildHelpMessage(): string {
         return [
             `🍣 <b>Bot Admins — Lo Más Rico</b>`,
+            '',
+            `<b>📦 Pedidos y Reparto</b>`,
+            `• /pedidos — Pedidos de hoy (programados, cocina, reparto, entregados)`,
+            `• <code>/pedido 2285</code> o <code>/pedido maria</code> — Estado completo y repartidor en vivo`,
+            `• /reparto — Todos los deliveries activos ahora (propio y PedidosYa)`,
             '',
             `<b>💰 Caja y Ventas</b>`,
             `• /hoy — Ventas de hoy (canales, pagos, top platos)`,
