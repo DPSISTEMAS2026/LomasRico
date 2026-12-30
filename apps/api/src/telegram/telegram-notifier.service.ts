@@ -386,4 +386,68 @@ export class TelegramNotifierService {
             this.logger.warn(`notifyDailyBuyList error: ${err?.message || err}`);
         }
     }
+
+    async notifyPedidosYaEvent(payload: {
+        kind: 'PIN' | 'CANCELLED' | 'PICKED_UP';
+        saleCode: string;
+        customerName?: string | null;
+        customerPhone?: string | null;
+        pin?: string | null;
+        confirmationCode?: string | null;
+        shareLink?: string | null;
+        cancelReason?: string | null;
+        riderName?: string | null;
+    }) {
+        if (!this.isReady()) return;
+        try {
+            const code = escapeHtml(payload.saleCode || 'Pedido');
+            const customer = escapeHtml(payload.customerName || 'Cliente');
+            const phone = payload.customerPhone ? ` (${escapeHtml(payload.customerPhone)})` : '';
+
+            if (payload.kind === 'PIN' && payload.pin) {
+                const lines = [
+                    `🔐 <b>PIN DE ENTREGA PEDIDOSYA — ${code}</b>`,
+                    `👤 ${customer}${phone}`,
+                    `🔢 PIN (4 dígitos): <b><code>${escapeHtml(payload.pin)}</code></b>`,
+                ];
+                if (payload.confirmationCode) {
+                    lines.push(`🆔 Código PedidosYa: <code>${escapeHtml(payload.confirmationCode)}</code>`);
+                }
+                if (payload.shareLink) {
+                    lines.push(`📍 <a href="${escapeHtml(payload.shareLink)}">Ver mapa en vivo</a>`);
+                }
+                await this.sendMessage(lines.join('\n'), { topic: 'ops' });
+                return;
+            }
+
+            if (payload.kind === 'CANCELLED') {
+                const lines = [
+                    `🚨 <b>PEDIDOSYA CANCELÓ REPARTIDOR — ${code}</b>`,
+                    `👤 ${customer}${phone}`,
+                ];
+                if (payload.cancelReason) {
+                    lines.push(`• Motivo: <i>${escapeHtml(payload.cancelReason)}</i>`);
+                }
+                if (payload.confirmationCode) {
+                    lines.push(`• Código PedidosYa: <code>${escapeHtml(payload.confirmationCode)}</code>`);
+                }
+                lines.push(`⚠️ Revisa Reparto para pedir otra moto o asignar repartidor propio.`);
+                await this.sendMessage(lines.join('\n'), { topic: 'ops' });
+                return;
+            }
+
+            if (payload.kind === 'PICKED_UP') {
+                const lines = [
+                    `🛵 <b>PEDIDO RETIRADO POR PEDIDOSYA — ${code}</b>`,
+                    `👤 ${customer}${phone}`,
+                ];
+                if (payload.riderName) lines.push(`• Repartidor: <b>${escapeHtml(payload.riderName)}</b>`);
+                if (payload.confirmationCode) lines.push(`• Código PedidosYa: <code>${escapeHtml(payload.confirmationCode)}</code>`);
+                if (payload.shareLink) lines.push(`📍 <a href="${escapeHtml(payload.shareLink)}">Ver mapa en vivo</a>`);
+                await this.sendMessage(lines.join('\n'), { topic: 'ops' });
+            }
+        } catch (err: any) {
+            this.logger.warn(`notifyPedidosYaEvent error: ${err?.message || err}`);
+        }
+    }
 }

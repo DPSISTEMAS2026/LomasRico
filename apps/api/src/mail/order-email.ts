@@ -86,12 +86,52 @@ ${discountLine}
 ${pointsLine}`);
 }
 
-export function orderOnTheWayHtml(sale: any, name?: string) {
+export function orderOnTheWayHtml(
+    sale: any,
+    name?: string,
+    opts?: { shareLink?: string | null; confirmationCode?: string | null; pin?: string | null },
+) {
     const shipping = sale.shippingData || {};
+    const shareLink = opts?.shareLink || shipping.pedidosYa?.shareLink || null;
+    const confirmationCode = opts?.confirmationCode || shipping.pedidosYa?.confirmationCode || null;
+    const pin = opts?.pin || shipping.pedidosYa?.pin || null;
+
+    const pinBox = pin
+        ? `<div style="margin:16px 0;padding:14px 16px;background:#fff7ed;border:1px solid #fdba74;border-radius:14px;text-align:center;">
+  <p style="margin:0 0 4px 0;font-size:12px;color:#9a3412;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;">PIN de entrega para el repartidor</p>
+  <p style="margin:0;font-size:28px;font-weight:900;letter-spacing:0.25em;color:#0f172a;">${esc(pin)}</p>
+</div>`
+        : '';
+
+    const trackBtn = shareLink
+        ? `<p style="margin:16px 0;"><a href="${esc(shareLink)}" style="display:inline-block;padding:12px 20px;background:#f2642e;color:#ffffff;text-decoration:none;font-weight:800;border-radius:12px;font-size:14px;">Ver repartidor en el mapa</a></p>`
+        : '';
+
+    const codeNote = confirmationCode
+        ? `<p style="margin:6px 0 0 0;font-size:12px;color:#64748b;">Código de envío PedidosYa: <strong>${esc(confirmationCode)}</strong></p>`
+        : '';
+
     return shell(`
 <p style="margin:0 0 8px 0;font-size:15px;">Hola${name ? `, ${esc(name)}` : ''}:</p>
 <p style="margin:0 0 20px 0;font-size:15px;">Vamos en camino con tu pedido <strong>${esc(sale.code)}</strong>.</p>
+${pinBox}
+${trackBtn}
 <table width="100%" cellpadding="0" cellspacing="0" style="border-top:1px solid #e5e7eb;border-bottom:1px solid #e5e7eb;margin-bottom:16px;">${rows(sale)}</table>
 <p style="margin:0 0 8px 0;font-size:14px;">Despacho a ${esc(shipping.address || 'tu dirección')}</p>
-<p style="margin:0;font-size:15px;">Atento a tu celular: el repartidor se estará comunicando.</p>`);
+<p style="margin:0;font-size:15px;">Atento a tu celular: el repartidor se estará comunicando.</p>
+${codeNote}`);
+}
+
+export function orderDeliveryPinHtml(sale: any, name: string | undefined, pin: string, shareLink?: string | null) {
+    const trackBtn = shareLink
+        ? `<p style="margin:16px 0 0 0;"><a href="${esc(shareLink)}" style="display:inline-block;padding:12px 20px;background:#f2642e;color:#ffffff;text-decoration:none;font-weight:800;border-radius:12px;font-size:14px;">Seguir repartidor en vivo</a></p>`
+        : '';
+    return shell(`
+<p style="margin:0 0 8px 0;font-size:15px;">Hola${name ? `, ${esc(name)}` : ''}:</p>
+<p style="margin:0 0 14px 0;font-size:15px;">El repartidor ya está asignado para tu pedido <strong>${esc(sale.code)}</strong>. Al momento de recibirlo, indícale este PIN de seguridad:</p>
+<div style="margin:16px 0;padding:16px;background:#fff7ed;border:1px solid #fdba74;border-radius:14px;text-align:center;">
+  <p style="margin:0 0 4px 0;font-size:12px;color:#9a3412;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;">PIN de entrega</p>
+  <p style="margin:0;font-size:32px;font-weight:900;letter-spacing:0.25em;color:#0f172a;">${esc(pin)}</p>
+</div>
+${trackBtn}`);
 }

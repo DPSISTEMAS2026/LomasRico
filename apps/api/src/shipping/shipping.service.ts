@@ -1,6 +1,9 @@
 
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleInit, Optional } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
+import { BrevoService } from '../mail/brevo.service';
+import { orderDeliveryPinHtml, orderOnTheWayHtml } from '../mail/order-email';
+import { TelegramNotifierService } from '../telegram/telegram-notifier.service';
 import { ShippingQuoteDto, ShippingQuoteResponse } from './dto/shipping-quote.dto';
 
 /** Punto central = local (General Cruz 92, Concepción). */
@@ -81,7 +84,7 @@ function normalizeText(raw: string) {
 }
 
 @Injectable()
-export class ShippingService {
+export class ShippingService implements OnModuleInit {
     private readonly logger = new Logger(ShippingService.name);
     private readonly ORIGIN_COORDS = { lat: LOCATION.lat, lng: LOCATION.lng };
     private readonly ORIGIN_ADDRESS = LOCATION.address;
@@ -95,7 +98,262 @@ export class ShippingService {
     private readonly riderLocks = new Set<string>();
     private readonly pickupPhone = '+56974342276';
 
-    constructor(private readonly prisma: PrismaService) {}
+    constructor(
+        private readonly prisma: PrismaService,
+        @Optional() private readonly brevo?: BrevoService,
+        @Optional() private readonly telegram?: TelegramNotifierService,
+    ) {}
+
+    onModuleInit() {
+        const isProd = process.env.RENDER === 'true' || process.env.NODE_ENV === 'production';
+        if (this.PEDIDOSYA_TOKEN && (isProd || process.env.PEDIDOSYA_WEBHOOK_URL)) {
+            void this.ensurePedidosYaWebhookRegistered();
+        }
+    }
+
+    getPedidosYaWebhookSecret(): string {
+        return (process.env.PEDIDOSYA_WEBHOOK_SECRET || process.env.TELEGRAM_WEBHOOK_SECRET || '').trim();
+    }
+
+    async getPedidosYaWebhookConfig() {
+        if (!this.PEDIDOSYA_TOKEN) return { configured: false, reason: 'Sin PEDIDOSYA_TOKEN' };
+        const res = await fetch('https://courier-api.pedidosya.com/v3/webhooks-configuration', {
+            headers: {
+                Authorization: `Bearer ${this.PEDIDOSYA_TOKEN}`,
+                Accept: 'application/json',
+            },
+            signal: AbortSignal.timeout(8_000),
+        });
+        const json = await res.json().catch(() => ({}));
+        return { ok: res.ok, status: res.status, data: json };
+    }
+
+    async ensurePedidosYaWebhookRegistered() {
+        if (!this.PEDIDOSYA_TOKEN) return;
+        const callbackUrl = (process.env.PEDIDOSYA_WEBHOOK_URL || 'https://api.lomasrico.cl/shipping/webhooks/pedidosya').trim();
+        const authKey = this.getPedidosYaWebhookSecret();
+        try {
+            const current = await this.getPedidosYaWebhookConfig();
+            const existingList: any[] = Array.isArray(current?.data?.webhooksConfiguration)
+                ? current.data.webhooksConfiguration
+                : [];
+            const alreadyRegistered = existingList.some(
+                (cfg) =>
+                    String(cfg?.topic || '').toUpperCase() === 'SHIPPING_STATUS' &&
+                    Array.isArray(cfg?.urls) &&
+                    cfg.urls.some((u: any) => String(u?.url || '').trim() === callbackUrl),
+            );
+            if (alreadyRegistered) {
+                this.logger.log(`[SHIPPING] Webhook PedidosYa ya registrado en ${callbackUrl}`);
+                return;
+            }
+
+            const body = {
+                webhooksConfiguration: [
+                    {
+                        isTest: false,
+                        topic: 'SHIPPING_STATUS',
+                        notificationType: 'WEBHOOK',
+                        urls: [
+                            {
+                                url: callbackUrl,
+                                ...(authKey ? { authorizationKey: authKey } : {}),
+                            },
+                        ],
+                    },
+                ],
+            };
+            const res = await fetch('https://courier-api.pedidosya.com/v3/webhooks-configuration', {
+                method: 'PUT',
+                headers: {
+                    Authorization: `Bearer ${this.PEDIDOSYA_TOKEN}`,
+                    'Content-Type': 'application/json',
+                    Accept: 'application/json',
+                },
+                body: JSON.stringify(body),
+                signal: AbortSignal.timeout(10_000),
+            });
+            const text = await res.text();
+            if (!res.ok) {
+                this.logger.warn(`[SHIPPING] PUT /v3/webhooks-configuration falló (${res.status}): ${text.slice(0, 240)}`);
+                return;
+            }
+            this.logger.log(`[SHIPPING] 🔗 Webhook PedidosYa registrado en ${callbackUrl}`);
+        } catch (err: any) {
+            this.logger.warn(`[SHIPPING] ensurePedidosYaWebhookRegistered warning: ${err?.message || err}`);
+        }
+    }
+
+    /**
+     * Recibe eventos en vivo de PedidosYa Envíos (cambios de estado, cancelaciones y PIN si viene en el evento).
+     */
+    async handlePedidosYaWebhook(payload: any) {
+        if (!payload || typeof payload !== 'object') return;
+        const shippingId = String(payload.id || payload.shippingId || payload.data?.shippingId || '').trim();
+        const referenceId = String(payload.referenceId || payload.data?.referenceId || '').trim();
+        const topic = String(payload.topic || '').trim();
+        const data = (payload.data && typeof payload.data === 'object' ? payload.data : {}) as Record<string, any>;
+        const nextStatus = String(data.status || payload.status || '').toUpperCase().trim();
+        const cancelReason = String(data.cancelReason || data.cancelCode || '').trim() || null;
+
+        // Capturar PIN de 4 dígitos si PedidosYa lo incluye en cualquier campo estándar del payload
+        const rawPin =
+            data.pin ??
+            data.deliveryPin ??
+            data.secureCode ??
+            data.proofOfDelivery?.pin ??
+            payload.pin ??
+            payload.deliveryPin ??
+            null;
+        const pin = rawPin !== null && rawPin !== undefined && String(rawPin).trim()
+            ? String(rawPin).trim()
+            : null;
+
+        const riderObj = data.driver || data.courier || data.rider || payload.driver || null;
+        const riderName =
+            (typeof riderObj?.name === 'string' && riderObj.name.trim()) ||
+            [riderObj?.firstName, riderObj?.lastName].filter(Boolean).join(' ').trim() ||
+            null;
+
+        this.logger.log(
+            `[SHIPPING_WEBHOOK] topic=${topic || '-'} id=${shippingId || '-'} ref=${referenceId || '-'} status=${nextStatus || '-'} pin=${pin ? 'SI' : 'NO'} raw=${JSON.stringify(payload).slice(0, 350)}`,
+        );
+
+        // Buscar la venta por referenceId (ej. "#2439") o por shippingId en los últimos 3 días
+        let sale: any = null;
+        if (referenceId) {
+            const cleanRef = referenceId.replace(/^#/, '');
+            sale = await this.prisma.sale.findFirst({
+                where: {
+                    OR: [{ code: referenceId }, { code: `#${cleanRef}` }, { code: cleanRef }],
+                },
+                include: { items: { include: { sellingProduct: { select: { name: true } } } } },
+                orderBy: { createdAt: 'desc' },
+            });
+        }
+        if (!sale && shippingId) {
+            const recent = await this.prisma.sale.findMany({
+                where: {
+                    fulfillmentType: 'DELIVERY',
+                    createdAt: { gte: new Date(Date.now() - 3 * 24 * 3_600_000) },
+                },
+                include: { items: { include: { sellingProduct: { select: { name: true } } } } },
+                orderBy: { createdAt: 'desc' },
+                take: 80,
+            });
+            sale = recent.find((s: any) => String((s.shippingData as any)?.pedidosYa?.shippingId || '') === shippingId) || null;
+        }
+
+        if (!sale) {
+            this.logger.warn(`[SHIPPING_WEBHOOK] Venta no encontrada para shippingId=${shippingId} ref=${referenceId}`);
+            return;
+        }
+
+        const ship = (sale.shippingData && typeof sale.shippingData === 'object' ? { ...(sale.shippingData as any) } : {}) as Record<string, any>;
+        const prevPy = (ship.pedidosYa && typeof ship.pedidosYa === 'object' ? { ...ship.pedidosYa } : {}) as Record<string, any>;
+        const prevStatus = String(prevPy.status || '').toUpperCase();
+        const prevPin = prevPy.pin ? String(prevPy.pin) : null;
+
+        const nextPy: Record<string, any> = {
+            ...prevPy,
+            ...(shippingId ? { shippingId } : {}),
+            ...(nextStatus ? { status: nextStatus } : {}),
+            ...(pin ? { pin } : {}),
+            ...(riderName ? { riderName } : {}),
+            ...(cancelReason ? { cancelReason } : {}),
+            ...(data.shareLocationUrl ? { shareLink: data.shareLocationUrl } : {}),
+            ...(data.confirmationCode ? { confirmationCode: String(data.confirmationCode) } : {}),
+            lastWebhookAt: new Date().toISOString(),
+        };
+
+        const markSaleCompleted = nextStatus === 'COMPLETED' && sale.status !== 'COMPLETED' && sale.status !== 'CANCELLED';
+
+        await this.prisma.sale.update({
+            where: { id: sale.id },
+            data: {
+                shippingData: { ...ship, pedidosYa: nextPy } as any,
+                ...(markSaleCompleted ? { status: 'COMPLETED' } : {}),
+            },
+        });
+
+        const contact = ship.contact || {};
+        const customerEmail = String(contact.email || '').trim();
+        const customerName = String(contact.name || '').trim() || undefined;
+        const customerPhone = String(contact.phone || '').trim() || null;
+
+        // 1. Si llegó PIN nuevo: enviar correo inmediato al cliente + alerta Telegram
+        if (pin && pin !== prevPin) {
+            if (customerEmail && this.brevo?.isConfigured()) {
+                void this.brevo
+                    .sendTransactional(
+                        customerEmail,
+                        customerName || customerEmail,
+                        `PIN de entrega (${pin}) para tu pedido ${sale.code}`,
+                        orderDeliveryPinHtml(sale, customerName, pin, nextPy.shareLink || null),
+                    )
+                    .catch((e: any) => this.logger.warn(`[SHIPPING_WEBHOOK] Error enviando PIN por correo: ${e?.message}`));
+            }
+            void this.telegram?.notifyPedidosYaEvent({
+                kind: 'PIN',
+                saleCode: sale.code,
+                customerName,
+                customerPhone,
+                pin,
+                confirmationCode: nextPy.confirmationCode || null,
+                shareLink: nextPy.shareLink || null,
+            });
+        }
+
+        // 2. Si PedidosYa canceló el repartidor: alerta urgente en Telegram
+        if (nextStatus === 'CANCELLED' && prevStatus !== 'CANCELLED') {
+            void this.telegram?.notifyPedidosYaEvent({
+                kind: 'CANCELLED',
+                saleCode: sale.code,
+                customerName,
+                customerPhone,
+                cancelReason,
+                confirmationCode: nextPy.confirmationCode || null,
+            });
+        }
+
+        // 3. Si el rider retiró el pedido (PICKED_UP): avisar por correo al cliente si aún no se avisó + Telegram
+        if (nextStatus === 'PICKED_UP' && prevStatus !== 'PICKED_UP') {
+            if (customerEmail && !prevPy.trackingEmailSentAt && this.brevo?.isConfigured()) {
+                void this.brevo
+                    .sendTransactional(
+                        customerEmail,
+                        customerName || customerEmail,
+                        `Tu pedido ${sale.code} ya va en camino`,
+                        orderOnTheWayHtml(sale, customerName, {
+                            shareLink: nextPy.shareLink || null,
+                            confirmationCode: nextPy.confirmationCode || null,
+                            pin: nextPy.pin || null,
+                        }),
+                    )
+                    .then(() =>
+                        this.prisma.sale.update({
+                            where: { id: sale.id },
+                            data: {
+                                shippingData: {
+                                    ...ship,
+                                    pedidosYa: { ...nextPy, trackingEmailSentAt: new Date().toISOString() },
+                                } as any,
+                            },
+                        }),
+                    )
+                    .catch((e: any) => this.logger.warn(`[SHIPPING_WEBHOOK] Error enviando correo PICKED_UP: ${e?.message}`));
+            }
+            void this.telegram?.notifyPedidosYaEvent({
+                kind: 'PICKED_UP',
+                saleCode: sale.code,
+                customerName,
+                customerPhone,
+                riderName,
+                confirmationCode: nextPy.confirmationCode || null,
+                shareLink: nextPy.shareLink || null,
+            });
+        }
+    }
 
     setDeliveryMode(mode: 'EXTERNAL' | 'INTERNAL') {
         this.deliveryMode = mode;
@@ -266,10 +524,12 @@ export class ShippingService {
             const extraInstructions = String(ship.deliveryInstructions || '').trim();
             const dropInstructions = [aptText, extraInstructions].filter(Boolean).join(' · ');
 
+            const customerEmail = String(ship.contact?.email || '').trim();
             const shippingBody = {
                 referenceId: String(sale.code || sale.id),
                 isTest: false,
                 deliveryTime: new Date(Date.now() + 25 * 60 * 1000).toISOString(),
+                ...(customerEmail ? { notificationMail: customerEmail } : {}),
                 items,
                 waypoints: [
                     // Primero el local. La moto retira ahí y después va al domicilio.
@@ -306,11 +566,12 @@ export class ShippingService {
             const confirmed = await this.pya('/v3/shippings', { ...shippingBody, deliveryOfferId });
             const shippingId = confirmed.shippingId || confirmed.id;
             if (!shippingId) throw new BadRequestException(confirmed.message || 'PedidosYa no confirmó el envío');
-            const record = {
+            const record: Record<string, any> = {
                 requestedAt: new Date().toISOString(),
                 estimateId: estimate.estimateId || null,
                 deliveryOfferId,
                 shippingId: String(shippingId),
+                confirmationCode: confirmed.confirmationCode ? String(confirmed.confirmationCode) : null,
                 status: confirmed.status || 'CONFIRMED',
                 price: Number(confirmed.pricing?.total ?? offer?.pricing?.total ?? 0) || null,
                 shareLink: confirmed.shareLocationUrl || confirmed.route?.shareUrl || confirmed.shareUrl || null,
@@ -320,7 +581,35 @@ export class ShippingService {
                 where: { id: sale.id },
                 data: { shippingData: { ...ship, pedidosYa: record } as any },
             });
-            this.logger.log(`[SHIPPING] Rider PedidosYa pedido para ${sale.code}: ${record.shippingId}`);
+            this.logger.log(`[SHIPPING] Rider PedidosYa pedido para ${sale.code}: ${record.shippingId} (cod ${record.confirmationCode || '-'})`);
+
+            // Enviar correo al cliente con link de seguimiento en vivo (no bloqueante)
+            if (customerEmail && record.shareLink && this.brevo?.isConfigured()) {
+                const customerName = String(ship.contact?.name || '').trim() || undefined;
+                void this.brevo
+                    .sendTransactional(
+                        customerEmail,
+                        customerName || customerEmail,
+                        `Seguimiento en vivo de tu pedido ${sale.code}`,
+                        orderOnTheWayHtml(sale, customerName, {
+                            shareLink: record.shareLink,
+                            confirmationCode: record.confirmationCode,
+                        }),
+                    )
+                    .then(() =>
+                        this.prisma.sale.update({
+                            where: { id: sale.id },
+                            data: {
+                                shippingData: {
+                                    ...ship,
+                                    pedidosYa: { ...record, trackingEmailSentAt: new Date().toISOString() },
+                                } as any,
+                            },
+                        }),
+                    )
+                    .catch((e: any) => this.logger.warn(`[SHIPPING] No se pudo enviar correo de seguimiento: ${e?.message}`));
+            }
+
             return { ok: true, already: false, ...record };
         } finally {
             this.riderLocks.delete(saleId);

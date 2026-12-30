@@ -61,6 +61,8 @@ function mapSaleLite(sale: any) {
             ? {
                 shippingId: String(ship.pedidosYa.shippingId),
                 status: ship.pedidosYa.status || 'CONFIRMED',
+                confirmationCode: ship.pedidosYa.confirmationCode || null,
+                pin: ship.pedidosYa.pin || null,
                 price: Number(ship.pedidosYa.price || 0) || null,
                 shareLink: ship.pedidosYa.shareLink || null,
                 requestedAt: ship.pedidosYa.requestedAt || null,
@@ -110,13 +112,20 @@ export class DeliveryService {
                 if (!res.ok) return;
                 const json = await res.json();
                 const status = String(json.status || '').toUpperCase();
-                if (!status || status === String(ship.pedidosYa.status || '').toUpperCase()) return;
+                const confirmationCode = json.confirmationCode ? String(json.confirmationCode) : (ship.pedidosYa.confirmationCode || null);
+                const shareLink = json.shareLocationUrl || ship.pedidosYa.shareLink || null;
+                if (
+                    (!status || status === String(ship.pedidosYa.status || '').toUpperCase()) &&
+                    confirmationCode === (ship.pedidosYa.confirmationCode || null) &&
+                    shareLink === (ship.pedidosYa.shareLink || null)
+                ) return;
                 const next = {
                     ...ship,
                     pedidosYa: {
                         ...ship.pedidosYa,
-                        status,
-                        shareLink: json.shareLocationUrl || ship.pedidosYa.shareLink || null,
+                        ...(status ? { status } : {}),
+                        confirmationCode,
+                        shareLink,
                     },
                 };
                 sale.shippingData = next;

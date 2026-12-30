@@ -15,6 +15,7 @@ interface LivePedidosYaInfo {
     status: string;
     shareLink: string | null;
     confirmationCode: string | null;
+    pin: string | null;
     riderName: string | null;
     riderPhone: string | null;
     riderVehicle: string | null;
@@ -81,7 +82,8 @@ export class TelegramOrdersService {
             status: String(saved.status || 'CONFIRMED').toUpperCase(),
             shareLink: saved.shareLink || null,
             confirmationCode: saved.confirmationCode || null,
-            riderName: null,
+            pin: saved.pin ? String(saved.pin) : null,
+            riderName: saved.riderName ? String(saved.riderName) : null,
             riderPhone: null,
             riderVehicle: null,
             price: Number(saved.price || 0) || null,
@@ -134,7 +136,8 @@ export class TelegramOrdersService {
                 status: String(json.status || base.status).toUpperCase(),
                 shareLink: json.shareLocationUrl || json.route?.shareUrl || json.shareUrl || base.shareLink,
                 confirmationCode,
-                riderName,
+                pin: base.pin,
+                riderName: riderName || base.riderName,
                 riderPhone,
                 riderVehicle,
                 price: Number(json.pricing?.total ?? base.price ?? 0) || base.price,
@@ -299,8 +302,11 @@ export class TelegramOrdersService {
                 if (py.riderVehicle) {
                     lines.push(`• Vehículo: ${escapeHtml(py.riderVehicle)}`);
                 }
+                if (py.pin) {
+                    lines.push(`• 🔐 <b>PIN entrega (4 dígitos):</b> <code>${escapeHtml(py.pin)}</code>`);
+                }
                 if (py.confirmationCode) {
-                    lines.push(`• Código de entrega: <b><code>${escapeHtml(py.confirmationCode)}</code></b>`);
+                    lines.push(`• 🆔 Código PedidosYa (soporte): <code>${escapeHtml(py.confirmationCode)}</code>`);
                 }
                 if (py.shareLink) {
                     lines.push(`• Seguimiento: <a href="${escapeHtml(py.shareLink)}">Ver mapa en vivo</a>`);
@@ -477,18 +483,19 @@ export class TelegramOrdersService {
         for (const s of sales) {
             const ship = asObj(s.shippingData);
             const dst = String(ship.delivery?.status || '').toUpperCase();
+            const hasPy = Boolean(ship.pedidosYa?.shippingId);
             const pySt = String(ship.pedidosYa?.status || '').toUpperCase();
-            const isDone =
-                s.status === 'COMPLETED' ||
-                dst === 'DONE' ||
-                pySt === 'COMPLETED' ||
-                (s.fulfillmentType !== 'DELIVERY' && s.kitchenTickets?.[0]?.status === 'DELIVERED');
+            const isDone = hasPy
+                ? pySt === 'COMPLETED' || pySt === 'CANCELLED'
+                : s.status === 'COMPLETED' ||
+                  dst === 'DONE' ||
+                  (s.fulfillmentType !== 'DELIVERY' && s.kitchenTickets?.[0]?.status === 'DELIVERED');
 
             if (isDone) {
                 finished.push(s);
             } else if (
                 s.fulfillmentType === 'DELIVERY' &&
-                (dst === 'PICKED' || dst === 'OUT' || Boolean(ship.pedidosYa?.shippingId))
+                (dst === 'PICKED' || dst === 'OUT' || hasPy)
             ) {
                 inDelivery.push(s);
             } else if (ship.scheduledFor || ship.scheduledLabel) {
@@ -598,8 +605,9 @@ export class TelegramOrdersService {
                 const py = await this.fetchLivePedidosYa(ship.pedidosYa);
                 const stText = PY_STATUS_LABELS[py.status] || py.status;
                 const who = py.riderName ? ` · <b>${escapeHtml(py.riderName)}</b>` : '';
+                const pinNote = py.pin ? ` · 🔐 PIN: <b><code>${escapeHtml(py.pin)}</code></b>` : '';
                 const codeNote = py.confirmationCode ? ` · Cód: <code>${escapeHtml(py.confirmationCode)}</code>` : '';
-                riderLine = `PedidosYa: ${escapeHtml(stText)}${who}${codeNote}`;
+                riderLine = `PedidosYa: ${escapeHtml(stText)}${who}${pinNote}${codeNote}`;
             } else if (ship.delivery?.driverName) {
                 const dst = DRIVER_STATUS_LABELS[String(ship.delivery.status || '').toUpperCase()] || '';
                 riderLine = `${dst} · <b>${escapeHtml(ship.delivery.driverName)}</b>`;
