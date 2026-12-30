@@ -1,7 +1,8 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
 import { Approver, AuditService } from '../audit/audit.service';
 import { ShippingService } from '../shipping/shipping.service';
+import { TelegramNotifierService } from '../telegram/telegram-notifier.service';
 
 export type VoidApproval = { actorId?: string; approver: Approver; reason: string };
 
@@ -48,6 +49,7 @@ export class KitchenService {
         private prisma: PrismaService,
         private audit: AuditService,
         private shipping: ShippingService,
+        @Optional() private telegram?: TelegramNotifierService,
     ) { }
 
     /**
@@ -415,7 +417,8 @@ export class KitchenService {
         const batchIds: string[] = ticket.itemIds || [];
         const isOpenTableBatch = sale?.fulfillmentType === 'DINE_IN' && sale?.paymentStatus === 'PENDING' && batchIds.length > 0;
 
-        return (this.prisma as any).$transaction(async (tx: any) => {
+        let voidNotification: Parameters<TelegramNotifierService['notifyOrderVoid']>[0] | null = null;
+        const result = await (this.prisma as any).$transaction(async (tx: any) => {
             const updatedTicket = await tx.kitchenTicket.update({
                 where: { id: ticket.id },
                 data: { status: TicketStatus.DELIVERED, endTime: new Date() },
@@ -447,6 +450,15 @@ export class KitchenService {
                         reason: approval.reason,
                         details: { label: this.kitchenLabel(ticket), batchNumber: ticket.batchNumber ?? null, items: detailItems },
                     }, tx);
+                    voidNotification = {
+                        kind: 'BATCH_CANCEL',
+                        saleCode: sale.code,
+                        amount: removed,
+                        reason: approval.reason,
+                        approverName: approval.approver?.name || null,
+                        paid: false,
+                        items: detailItems,
+                    };
                     return updatedTicket;
                 }
             }
@@ -467,6 +479,16 @@ export class KitchenService {
                     items: detailItems,
                 },
             }, tx);
+            voidNotification = {
+                kind: 'ORDER_CANCEL',
+                saleCode: sale.code,
+                amount: Number(sale.total || 0),
+                reason: approval.reason,
+                approverName: approval.approver?.name || null,
+                paid: sale.paymentStatus === 'APPROVED',
+                paymentMethod: sale.paymentMethod || null,
+                items: detailItems,
+            };
 
             const alreadyReverted = await tx.stockMovement.count({
                 where: { referenceId: sale.id, reason: 'CANCELLATION' },
@@ -553,6 +575,11 @@ export class KitchenService {
 
             return updatedTicket;
         });
+
+        if (voidNotification) {
+            void this.telegram?.notifyOrderVoid(voidNotification);
+        }
+        return result;
     }
 
     async createTicket(saleId: string) {

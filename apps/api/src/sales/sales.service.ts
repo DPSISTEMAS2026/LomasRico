@@ -1,5 +1,6 @@
-import { Injectable, BadRequestException, ConflictException, Logger, NotFoundException } from '@nestjs/common';
+import { Injectable, BadRequestException, ConflictException, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { AuditService } from '../audit/audit.service';
+import { TelegramNotifierService } from '../telegram/telegram-notifier.service';
 import type { VoidApproval } from '../kitchen/kitchen.service';
 import { isStrictInventoryEnabled } from '../config/flags';
 import { PrismaService } from '../database/prisma.service';
@@ -46,6 +47,7 @@ export class SalesService {
         private terminal: TuuTerminalService,
         private inventoryAlerts: InventoryAlertsService,
         private promotionsService: PromotionsService,
+        @Optional() private telegram?: TelegramNotifierService,
     ) { }
 
     async validateItem(dto: ValidateSaleItemDto) {
@@ -976,6 +978,20 @@ export class SalesService {
                     })),
                 },
             }, tx);
+        });
+
+        void this.telegram?.notifyOrderVoid({
+            kind: 'ITEM_VOID',
+            saleCode: sale.code,
+            amount,
+            reason: approval.reason,
+            approverName: approval.approver?.name || null,
+            paid,
+            paymentMethod: sale.paymentMethod || null,
+            items: removals.map((r) => ({
+                name: r.item.sellingProduct?.name || 'Producto',
+                quantity: r.quantity,
+            })),
         });
 
         return { saleId: sale.id, total: newTotal, refund: paid ? amount : 0 };

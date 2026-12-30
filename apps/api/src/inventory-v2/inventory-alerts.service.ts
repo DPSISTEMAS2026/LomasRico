@@ -1,8 +1,9 @@
-import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { AvailabilityService } from '../availability/availability.service';
 import { setStrictInventoryCache } from '../config/flags';
 import { PrismaService } from '../database/prisma.service';
 import { BrevoService, logoSrc } from '../mail/brevo.service';
+import { TelegramNotifierService } from '../telegram/telegram-notifier.service';
 
 export interface BuySuggestionItem {
     id: string;
@@ -28,6 +29,7 @@ export class InventoryAlertsService implements OnModuleInit, OnModuleDestroy {
         private readonly prisma: PrismaService,
         private readonly brevo: BrevoService,
         private readonly availability: AvailabilityService,
+        @Optional() private readonly telegram?: TelegramNotifierService,
     ) {}
 
     onModuleInit() {
@@ -261,6 +263,7 @@ export class InventoryAlertsService implements OnModuleInit, OnModuleDestroy {
         });
 
         const res = await this.deliverEmail('DAILY_BUY_LIST', recipient, subject, html, rows.length);
+        void this.telegram?.notifyDailyBuyList(preview);
         if (res.ok) {
             await (this.prisma as any).inventoryAlertSettings.update({
                 where: { id: 'default' },
@@ -324,6 +327,7 @@ export class InventoryAlertsService implements OnModuleInit, OnModuleDestroy {
         });
 
         const res = await this.deliverEmail('LOW_STOCK', settings.recipientEmail, subject, html, triggered.length);
+        void this.telegram?.notifyLowStock(triggered);
         if (res.ok) {
             await (this.prisma as any).inventoryItem.updateMany({
                 where: { id: { in: triggered.map((t) => t.id) } },

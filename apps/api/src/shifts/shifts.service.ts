@@ -1,10 +1,15 @@
-import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
 import { AuditService } from '../audit/audit.service';
+import { TelegramNotifierService } from '../telegram/telegram-notifier.service';
 
 @Injectable()
 export class ShiftsService {
-    constructor(private prisma: PrismaService, private audit: AuditService) { }
+    constructor(
+        private prisma: PrismaService,
+        private audit: AuditService,
+        @Optional() private telegram?: TelegramNotifierService,
+    ) { }
 
     // Abrir turno
     async openShift(data: { cashierId: string; startAmount: number }) {
@@ -402,6 +407,8 @@ export class ShiftsService {
             details: { shiftId, cashierId: shift.cashierId, counted: data.endAmount, ...summary },
         });
 
+        void this.telegram?.notifyShiftClosed(updatedShift, summary);
+
         return { ...updatedShift, cashSummary: summary };
     }
 
@@ -606,6 +613,17 @@ export class ShiftsService {
             reason: description,
             details: { shiftId },
         });
+        if (this.telegram?.isReady()) {
+            const actor = actorId
+                ? await (this.prisma as any).user.findUnique({ where: { id: actorId }, select: { name: true } }).catch(() => null)
+                : null;
+            void this.telegram.notifyCashMovement({
+                type: data.type,
+                amount,
+                description,
+                actorName: actor?.name || null,
+            });
+        }
         return tx;
     }
 }

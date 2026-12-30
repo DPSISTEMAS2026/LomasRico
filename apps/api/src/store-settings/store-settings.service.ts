@@ -1,6 +1,7 @@
-import { BadRequestException, Injectable, OnModuleInit } from '@nestjs/common';
+import { BadRequestException, Injectable, OnModuleInit, Optional } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
 import { WEEK_DAYS, isWebOrdersEnabledFromEnv, normalizeHHMM, parseScheduleString, storeStatus } from '../config/flags';
+import { TelegramNotifierService } from '../telegram/telegram-notifier.service';
 
 const SETTINGS_ID = 'default';
 
@@ -27,7 +28,10 @@ export type StoreSettingsDto = {
 export class StoreSettingsService implements OnModuleInit {
   private cache: { webOrdersEnabled: boolean; webDeliveryEnabled: boolean; webHours: string | null } | null = null;
 
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    @Optional() private telegram?: TelegramNotifierService,
+  ) {}
 
   async onModuleInit() {
     await this.ensureRow();
@@ -154,6 +158,14 @@ export class StoreSettingsService implements OnModuleInit {
     });
     await this.refreshCache();
 
-    return this.getAdmin();
+    const admin = await this.getAdmin();
+    void this.telegram?.notifyStoreSettingsChanged({
+      webOrdersEnabled: admin.webOrdersEnabled,
+      webDeliveryEnabled: admin.webDeliveryEnabled,
+      webHours: admin.webHours,
+      updatedBy: updatedBy || admin.updatedBy,
+    });
+
+    return admin;
   }
 }

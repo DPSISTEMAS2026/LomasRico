@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
+import { ScheduleModule } from '@nestjs/schedule';
 import { AccessGuard } from './auth/access.guard';
 
 // Core Modules
@@ -31,6 +32,7 @@ import { MediaModule } from './media/media.module';
 import { AuditModule } from './audit/audit.module';
 import { DeliveryModule } from './delivery/delivery.module';
 import { StoreSettingsModule } from './store-settings/store-settings.module';
+import { TelegramModule } from './telegram/telegram.module';
 
 // App Root
 import { AppController } from './app.controller';
@@ -38,6 +40,7 @@ import { AppService } from './app.service';
 
 @Module({
   imports: [
+    ScheduleModule.forRoot(),
     DatabaseModule,
     AuthModule,
     UsersModule,
@@ -64,6 +67,7 @@ import { AppService } from './app.service';
     AuditModule,
     DeliveryModule,
     StoreSettingsModule,
+    TelegramModule,
   ],
   controllers: [AppController],
   providers: [AppService, { provide: APP_GUARD, useClass: AccessGuard }],
