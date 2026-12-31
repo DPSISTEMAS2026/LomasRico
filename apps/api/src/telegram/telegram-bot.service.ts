@@ -146,10 +146,10 @@ export class TelegramBotService implements OnModuleInit {
         const text = msg.text.trim();
         if (!text.startsWith('/')) return;
 
-        const spaceIdx = text.indexOf(' ');
-        const rawCmd = (spaceIdx === -1 ? text : text.slice(0, spaceIdx)).toLowerCase();
-        const cmd = rawCmd.split('@')[0]; // Quita @NombreBot en grupos
-        const args = spaceIdx === -1 ? '' : text.slice(spaceIdx + 1).trim();
+        const match = /^\/([a-z0-9_]+)(?:@[a-z0-9_]+)?(?:\s+([\s\S]+))?$/i.exec(text);
+        if (!match) return;
+        const cmd = `/${match[1].toLowerCase()}`;
+        const args = (match[2] || '').trim();
         const chatId = String(msg.chat?.id ?? '');
         const threadId = typeof msg.message_thread_id === 'number' ? msg.message_thread_id : undefined;
         const who = this.senderName(msg.from);
@@ -187,7 +187,8 @@ export class TelegramBotService implements OnModuleInit {
                 await this.notifier.sendMessage(view.text, { ...replyOpts, replyMarkup: view.replyMarkup });
                 return;
             }
-            case '/pedido': {
+            case '/pedido':
+            case '/p': {
                 const view = await this.orders.searchOrderView(args);
                 await this.notifier.sendMessage(view.text, { ...replyOpts, replyMarkup: view.replyMarkup });
                 return;

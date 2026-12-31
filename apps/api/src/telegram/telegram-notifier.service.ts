@@ -73,9 +73,11 @@ export class TelegramNotifierService {
             });
             const data = (await res.json().catch(() => null)) as any;
             if (!res.ok || !data?.ok) {
-                this.logger.warn(
-                    `Telegram ${method} falló (${res.status}): ${data?.description || 'sin detalle'}`,
-                );
+                const desc = String(data?.description || 'sin detalle');
+                if (method === 'editMessageText' && desc.includes('message is not modified')) {
+                    return null;
+                }
+                this.logger.warn(`Telegram ${method} falló (${res.status}): ${desc}`);
                 return null;
             }
             return data.result as T;

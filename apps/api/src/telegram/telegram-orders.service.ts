@@ -69,6 +69,41 @@ function normalizeSearch(s: string): string {
         .trim();
 }
 
+function formatCode(raw: unknown, fallbackId: string): string {
+    const s = String(raw || '').trim();
+    if (!s) return `#${fallbackId.slice(0, 6)}`;
+    return s.startsWith('#') ? s : `#${s}`;
+}
+
+function formatItemDetail(item: any): string {
+    const baseName = String(item?.sellingProduct?.name || item?.productVariant?.name || 'Producto').trim();
+    const mods = item?.modifiers && typeof item.modifiers === 'object' ? item.modifiers : {};
+    const extras: string[] = [];
+
+    if (Array.isArray(mods.dynamicSelections)) {
+        for (const group of mods.dynamicSelections) {
+            for (const opt of group?.selectedOptions || []) {
+                const name = String(opt?.name || '').trim();
+                if (name && !/^unidad$/i.test(name)) extras.push(name);
+            }
+        }
+    }
+    if (Array.isArray(mods.selectedProteinNames) && mods.selectedProteinNames.length) {
+        for (const p of mods.selectedProteinNames) {
+            const name = String(p || '').trim();
+            if (name && !extras.includes(name)) extras.push(name);
+        }
+    }
+    if (Array.isArray(mods.removedIngredients) && mods.removedIngredients.length) {
+        extras.push(`sin ${mods.removedIngredients.join(', ')}`);
+    }
+
+    const lineTotal = Math.round((Number(item?.priceUnit) || 0) * (Number(item?.quantity) || 1));
+    const modText = extras.length ? ` (${escapeHtml(extras.join(', '))})` : '';
+    const priceText = lineTotal > 0 ? ` — ${formatClp(lineTotal)}` : '';
+    return `${item.quantity}× <b>${escapeHtml(baseName)}</b>${modText}${priceText}`;
+}
+
 @Injectable()
 export class TelegramOrdersService {
     private readonly logger = new Logger('TelegramOrders');
@@ -181,39 +216,57 @@ export class TelegramOrdersService {
 
     private customerLabel(sale: any): string {
         const ship = asObj(sale.shippingData);
-        const name = String(ship.contact?.name || sale.user?.name || '').trim();
-        if (name && name !== 'Cliente WhatsApp') return name;
+        const contactName = String(ship.contact?.name || '').trim();
+        if (contactName && contactName !== 'Cliente WhatsApp') return contactName;
+        if (sale.user?.role === 'CUSTOMER') {
+            const userName = String(sale.user?.name || '').trim();
+            if (userName && userName !== 'Cliente WhatsApp') return userName;
+        }
         if (sale.table?.name || sale.table?.number) return sale.table.name || `Mesa ${sale.table.number}`;
+        if (sale.fulfillmentType === 'DELIVERY') return 'Delivery';
+        if (sale.channel === 'POS') return 'Retiro local';
         return 'Cliente';
     }
 
     private saleInclude() {
         return {
-            user: { select: { name: true, phone: true } },
+            user: { select: { name: true, phone: true, role: true } },
             table: { select: { number: true, name: true } },
+            shift: { select: { id: true, cashier: { select: { name: true, role: true } } } },
             items: {
                 select: {
                     quantity: true,
                     priceUnit: true,
+                    modifiers: true,
                     sellingProduct: { select: { name: true } },
+                    productVariant: { select: { name: true } },
                 },
             },
             kitchenTickets: {
                 select: { id: true, status: true, label: true, createdAt: true, endTime: true },
                 orderBy: { createdAt: 'desc' as const },
-                take: 2,
+                take: 3,
             },
         };
     }
 
     /**
-     * Ficha completa de un pedido por ID (incluye consulta en vivo a PedidosYa si aplica).
+     * Ficha completa de un pedido por ID (incluye modificadores, pago Point/TUU,
+     * tiempos de cocina, auditoría y consulta en vivo a PedidosYa si aplica).
      */
     async buildOrderDetailView(saleId: string): Promise<{ text: string; replyMarkup?: Record<string, unknown> }> {
-        const sale = await (this.prisma as any).sale.findUnique({
-            where: { id: saleId },
-            include: this.saleInclude(),
-        });
+        const [sale, audits] = await Promise.all([
+            (this.prisma as any).sale.findUnique({
+                where: { id: saleId },
+                include: this.saleInclude(),
+            }),
+            (this.prisma as any).auditLog.findMany({
+                where: { saleId },
+                orderBy: { createdAt: 'asc' },
+                take: 5,
+                select: { action: true, actorName: true, approverName: true, amount: true, reason: true },
+            }).catch(() => []),
+        ]);
 
         if (!sale) {
             return { text: `🔎 No encontré ese pedido.` };
@@ -223,26 +276,62 @@ export class TelegramOrdersService {
         const contact = asObj(ship.contact);
         const customerName = this.customerLabel(sale);
         const customerPhone = String(contact.phone || sale.user?.phone || '').trim();
-        const code = sale.code ? `#${escapeHtml(sale.code)}` : `#${escapeHtml(sale.id.slice(0, 6))}`;
+        const code = escapeHtml(formatCode(sale.code, sale.id));
+        const tableLabel = sale.table?.name || (sale.table?.number ? `Mesa ${sale.table.number}` : null);
+        const fulfillText =
+            sale.fulfillmentType === 'DINE_IN' && tableLabel
+                ? `🍽 Salón — <b>${escapeHtml(tableLabel)}</b>`
+                : FULFILLMENT_LABELS[sale.fulfillmentType] || sale.fulfillmentType;
 
-        // 1. Estado confirmación / pago
+        // 1. Estado confirmación / pago + terminal Point/TUU
+        const term = asObj(ship.terminalPayment);
+        const termNote = term.provider
+            ? ` · ${escapeHtml(term.provider)}${term.key ? ` (<code>${escapeHtml(String(term.key).slice(0, 14))}…</code>)` : ''}`
+            : '';
+
         let confirmLine = '⏳ Pendiente de pago (no confirmado)';
         if (sale.status === 'CANCELLED') {
             confirmLine = '🚫 <b>ANULADO</b>';
         } else if (sale.paymentStatus === 'APPROVED') {
-            confirmLine = `✅ <b>Confirmado / Pagado</b> (${paymentMethodLabel(sale.paymentMethod)})`;
+            confirmLine = `✅ <b>Confirmado / Pagado</b> (${paymentMethodLabel(sale.paymentMethod)}${termNote})`;
         } else if (sale.paymentStatus === 'REJECTED') {
             confirmLine = '❌ Pago rechazado';
         } else if (sale.paymentStatus === 'EXPIRED') {
             confirmLine = '⌛ Pago expirado';
         }
 
+        const createdStr = formatChileDateTime(sale.createdAt);
+        const updatedStr =
+            sale.updatedAt && Math.abs(new Date(sale.updatedAt).getTime() - new Date(sale.createdAt).getTime()) > 60_000
+                ? ` · act. ${formatChileTime(sale.updatedAt)}`
+                : '';
+
         const lines: string[] = [
             `🧾 <b>PEDIDO ${code}</b> · ${channelLabel(sale.channel)}`,
-            `${FULFILLMENT_LABELS[sale.fulfillmentType] || sale.fulfillmentType} · <b>${formatClp(sale.total)}</b>`,
-            `🕒 Creado: ${formatChileDateTime(sale.createdAt)}`,
+            `${fulfillText} · <b>${formatClp(sale.total)}</b>`,
+            `🕒 Fecha: ${createdStr}${updatedStr}`,
             `💳 Estado: ${confirmLine}`,
         ];
+
+        // Descuento / propina / turno / vendedor
+        const discountAmt = Math.round(Number(sale.discount) || 0);
+        if (discountAmt > 0) {
+            const reason = sale.discountReason ? ` (${escapeHtml(sale.discountReason)})` : '';
+            lines.push(`🏷️ Descuento: -<b>${formatClp(discountAmt)}</b>${reason}`);
+        }
+        const tipAmt = Math.round(Number(ship.tip?.amount) || 0);
+        if (tipAmt > 0) {
+            lines.push(`💚 Propina: <b>${formatClp(tipAmt)}</b>`);
+        }
+        const cashierName = sale.shift?.cashier?.name;
+        const soldByName = ship.soldBy?.name;
+        if (cashierName || soldByName) {
+            const whoParts = [
+                cashierName ? `Turno ${escapeHtml(cashierName)}` : null,
+                soldByName && soldByName !== cashierName ? `vendió ${escapeHtml(soldByName)}` : null,
+            ].filter(Boolean);
+            lines.push(`🏪 Caja: ${whoParts.join(' · ')}`);
+        }
 
         // 2. Programado
         const schedLabel = String(ship.scheduledLabel || '').trim();
@@ -252,8 +341,15 @@ export class TelegramOrdersService {
             lines.push(`🗓️ <b>PROGRAMADO:</b> ${escapeHtml(when)}`);
         }
 
-        // 3. Cliente y dirección
-        lines.push('', `👤 <b>Cliente:</b> ${escapeHtml(customerName)}${customerPhone ? ` · <code>${escapeHtml(customerPhone)}</code>` : ''}`);
+        // 3. Cliente y dirección (si es DINE_IN con usuario de caja, solo mostrar si hay nombre real o teléfono)
+        const showCustomer =
+            sale.fulfillmentType !== 'DINE_IN' ||
+            Boolean(contact.name) ||
+            Boolean(customerPhone) ||
+            (sale.user?.role === 'CUSTOMER' && Boolean(sale.user?.name));
+        if (showCustomer) {
+            lines.push('', `👤 <b>Cliente:</b> ${escapeHtml(customerName)}${customerPhone ? ` · <code>${escapeHtml(customerPhone)}</code>` : ''}`);
+        }
         if (ship.address) {
             const apt = ship.apartment ? ` (${escapeHtml(ship.apartment)})` : '';
             lines.push(`📍 ${escapeHtml(ship.address)}${apt}`);
@@ -262,25 +358,49 @@ export class TelegramOrdersService {
             }
         }
 
-        // 4. Productos
+        // 4. Productos con modificadores y precio
         if (sale.items?.length) {
-            lines.push('', `🍣 <b>Detalle:</b>`);
-            for (const it of sale.items.slice(0, 8)) {
-                lines.push(`• ${it.quantity}x ${escapeHtml(it.sellingProduct?.name || 'Producto')}`);
+            lines.push('', `🍣 <b>Detalle (${sale.items.length}):</b>`);
+            for (const it of sale.items.slice(0, 12)) {
+                lines.push(`• ${formatItemDetail(it)}`);
             }
-            if (sale.items.length > 8) {
-                lines.push(`<i>...y ${sale.items.length - 8} ítems más</i>`);
+            if (sale.items.length > 12) {
+                lines.push(`<i>...y ${sale.items.length - 12} ítems más</i>`);
             }
         }
 
-        // 5. Cocina
+        // 5. Cocina con tiempos
         const latestTicket = sale.kitchenTickets?.[0];
         lines.push('');
         if (latestTicket) {
             const kLabel = KITCHEN_STATUS_LABELS[latestTicket.status] || latestTicket.status;
-            lines.push(`👨‍🍳 <b>Cocina:</b> ${kLabel}`);
+            const startT = formatChileTime(latestTicket.createdAt);
+            const endPart = latestTicket.endTime
+                ? (() => {
+                      const mins = Math.max(
+                          0,
+                          Math.round(
+                              (new Date(latestTicket.endTime).getTime() - new Date(latestTicket.createdAt).getTime()) /
+                                  60_000,
+                          ),
+                      );
+                      return ` (${startT} → ${formatChileTime(latestTicket.endTime)}, ${mins} min)`;
+                  })()
+                : ` (desde ${startT})`;
+            lines.push(`👨‍🍳 <b>Cocina:</b> ${kLabel}${endPart}`);
         } else if (sale.paymentStatus === 'APPROVED' && sale.status !== 'CANCELLED') {
             lines.push(`👨‍🍳 <b>Cocina:</b> ⚠️ Sin ticket de cocina`);
+        }
+
+        // 5b. Auditoría relevante (anulaciones, devoluciones, descuentos, puntos)
+        if (audits?.length) {
+            lines.push('', `🛡️ <b>Registro:</b>`);
+            for (const a of audits) {
+                const who = a.approverName || a.actorName || '';
+                const amt = a.amount ? ` (${formatClp(Number(a.amount))})` : '';
+                const why = a.reason ? ` — <i>${escapeHtml(a.reason)}</i>` : '';
+                lines.push(`• ${escapeHtml(a.action)}${amt}${who ? ` · ${escapeHtml(who)}` : ''}${why}`);
+            }
         }
 
         // 6. Reparto / Repartidor
@@ -332,10 +452,7 @@ export class TelegramOrdersService {
         }
 
         const keyboard = [
-            [
-                { text: '🔄 Actualizar estado', callback_data: `ord:view:${sale.id}` },
-                { text: '📋 Ver pedidos hoy', callback_data: 'ord:list' },
-            ],
+            [{ text: '🔄 Actualizar estado', callback_data: `ord:view:${sale.id}` }],
         ];
 
         return {
@@ -432,7 +549,7 @@ export class TelegramOrdersService {
         const keyboard: Array<Array<{ text: string; callback_data: string }>> = [];
 
         for (const s of matches) {
-            const c = s.code ? `#${escapeHtml(s.code)}` : s.id.slice(0, 6);
+            const c = escapeHtml(formatCode(s.code, s.id));
             const name = this.customerLabel(s);
             const badge = this.shortStatusBadge(s);
             lines.push(
@@ -440,7 +557,7 @@ export class TelegramOrdersService {
             );
             keyboard.push([
                 {
-                    text: `🔎 ${s.code ? `#${s.code}` : s.id.slice(0, 6)} · ${name.slice(0, 20)} (${formatClp(s.total)})`,
+                    text: `🔎 ${formatCode(s.code, s.id)} · ${name.slice(0, 20)} (${formatClp(s.total)})`,
                     callback_data: `ord:view:${s.id}`,
                 },
             ]);
@@ -514,7 +631,7 @@ export class TelegramOrdersService {
             lines.push('', `<b>${title} (${list.length}):</b>`);
             for (const s of list.slice(0, max)) {
                 const ship = asObj(s.shippingData);
-                const c = s.code ? `#${escapeHtml(s.code)}` : s.id.slice(0, 6);
+                const c = escapeHtml(formatCode(s.code, s.id));
                 const name = escapeHtml(this.customerLabel(s));
                 const sched = ship.scheduledLabel ? ` · 🗓️ ${escapeHtml(ship.scheduledLabel)}` : '';
                 lines.push(`• <b>${c}</b> ${name} (${formatClp(s.total)}) — ${this.shortStatusBadge(s)}${sched}`);
@@ -531,7 +648,7 @@ export class TelegramOrdersService {
         const keyboard: Array<Array<{ text: string; callback_data: string }>> = [];
         for (let i = 0; i < clickable.length; i += 2) {
             const row = clickable.slice(i, i + 2).map((s) => {
-                const code = s.code ? `#${s.code}` : s.id.slice(0, 5);
+                const code = formatCode(s.code, s.id);
                 const name = this.customerLabel(s).slice(0, 14);
                 return {
                     text: `🔎 ${code} ${name}`,
@@ -596,7 +713,7 @@ export class TelegramOrdersService {
 
         for (const s of active.slice(0, 10)) {
             const ship = asObj(s.shippingData);
-            const c = s.code ? `#${escapeHtml(s.code)}` : s.id.slice(0, 6);
+            const c = escapeHtml(formatCode(s.code, s.id));
             const name = escapeHtml(this.customerLabel(s));
             const addr = escapeHtml(String(ship.address || '').slice(0, 42));
 
@@ -622,7 +739,7 @@ export class TelegramOrdersService {
 
             keyboard.push([
                 {
-                    text: `🔎 Ver ${s.code ? `#${s.code}` : s.id.slice(0, 5)} · ${this.customerLabel(s).slice(0, 18)}`,
+                    text: `🔎 Ver ${formatCode(s.code, s.id)} · ${this.customerLabel(s).slice(0, 18)}`,
                     callback_data: `ord:view:${s.id}`,
                 },
             ]);

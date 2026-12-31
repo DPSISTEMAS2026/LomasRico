@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Headers, HttpCode, Post, UnauthorizedException } from '@nestjs/common';
+import { Body, Controller, Get, Headers, HttpCode, Logger, Post, UnauthorizedException } from '@nestjs/common';
 import { timingSafeEqual } from 'crypto';
 import { MANAGER_ROLES, Public } from '../auth/access';
 import { Roles } from '../auth/roles.decorator';
@@ -13,6 +13,8 @@ function safeEqual(a: string, b: string): boolean {
 
 @Controller('telegram')
 export class TelegramController {
+    private readonly logger = new Logger('TelegramController');
+
     constructor(
         private readonly bot: TelegramBotService,
         private readonly notifier: TelegramNotifierService,
@@ -34,7 +36,9 @@ export class TelegramController {
             throw new UnauthorizedException('Webhook Telegram no autorizado');
         }
         // Procesamos de forma segura sin devolver 500 a Telegram para evitar reintentos infinitos
-        await this.bot.handleUpdate(update).catch(() => undefined);
+        await this.bot.handleUpdate(update).catch((err: any) => {
+            this.logger.error(`Error procesando update Telegram: ${err?.message || err}`);
+        });
         return { ok: true };
     }
 
