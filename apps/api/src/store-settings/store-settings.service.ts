@@ -85,16 +85,28 @@ export class StoreSettingsService implements OnModuleInit {
     return { ...hours, ordersEnabled, deliveryEnabled, envKillSwitch: !isWebOrdersEnabledFromEnv() };
   }
 
+  private async resolveActorLabel(raw?: string | null): Promise<string | null> {
+    if (!raw) return null;
+    if (/^[0-9a-f-]{32,36}$/i.test(raw)) {
+      const u = await (this.prisma as any).user
+        .findUnique({ where: { id: raw }, select: { name: true, email: true } })
+        .catch(() => null);
+      return u?.name || u?.email || raw;
+    }
+    return raw;
+  }
+
   async getAdmin(): Promise<StoreSettingsDto> {
     await this.ensureRow();
     const row = await (this.prisma as any).storeSettings.findUnique({ where: { id: SETTINGS_ID } });
     const status = await this.getStatus();
+    const updatedBy = await this.resolveActorLabel(row?.updatedBy ?? null);
     return {
       webOrdersEnabled: row?.webOrdersEnabled !== false,
       webDeliveryEnabled: row?.webDeliveryEnabled !== false,
       webHours: row?.webHours ?? null,
       updatedAt: row?.updatedAt ? new Date(row.updatedAt).toISOString() : null,
-      updatedBy: row?.updatedBy ?? null,
+      updatedBy,
       status,
     };
   }
@@ -150,6 +162,8 @@ export class StoreSettingsService implements OnModuleInit {
       data.webHours = raw;
     }
 
+    const prev = await this.cached();
+
     if (updatedBy) data.updatedBy = updatedBy;
 
     await (this.prisma as any).storeSettings.update({
@@ -159,12 +173,23 @@ export class StoreSettingsService implements OnModuleInit {
     await this.refreshCache();
 
     const admin = await this.getAdmin();
-    void this.telegram?.notifyStoreSettingsChanged({
-      webOrdersEnabled: admin.webOrdersEnabled,
-      webDeliveryEnabled: admin.webDeliveryEnabled,
-      webHours: admin.webHours,
-      updatedBy: updatedBy || admin.updatedBy,
-    });
+    const changed =
+      prev.webOrdersEnabled !== admin.webOrdersEnabled ||
+      prev.webDeliveryEnabled !== admin.webDeliveryEnabled ||
+      (prev.webHours || '') !== (admin.webHours || '');
+
+    if (changed && this.telegram?.isReady()) {
+      const actorLabel = await this.resolveActorLabel(updatedBy || admin.updatedBy || null);
+      void this.telegram.notifyStoreSettingsChanged({
+        prevOrdersEnabled: prev.webOrdersEnabled,
+        prevDeliveryEnabled: prev.webDeliveryEnabled,
+        prevHours: prev.webHours,
+        webOrdersEnabled: admin.webOrdersEnabled,
+        webDeliveryEnabled: admin.webDeliveryEnabled,
+        webHours: admin.webHours,
+        updatedBy: actorLabel,
+      });
+    }
 
     return admin;
   }

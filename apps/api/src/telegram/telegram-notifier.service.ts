@@ -179,7 +179,12 @@ export class TelegramNotifierService {
             const isZeroMistake = counted === 0 && expected > 0;
             const isAlertDiff = isZeroMistake || Math.abs(diff) >= this.cashDiffAlertThreshold;
             const diffIcon = diff === 0 ? '✅' : isAlertDiff ? '🚨' : '⚠️';
-            const diffLabel = diff > 0 ? `+${formatClp(diff)}` : formatClp(diff);
+            const diffText =
+                diff === 0
+                    ? 'Cuadrada ($0)'
+                    : diff > 0
+                      ? `Sobrante +${formatClp(diff)}`
+                      : `Faltante ${formatClp(diff)}`;
 
             const lines: string[] = [
                 `🧾 <b>CIERRE DE CAJA</b>`,
@@ -201,7 +206,7 @@ export class TelegramNotifierService {
             lines.push(
                 `• Esperado: <b>${formatClp(expected)}</b>`,
                 `• Contado: <b>${formatClp(counted)}</b>`,
-                `${diffIcon} <b>Diferencia: ${diffLabel}</b>${isZeroMistake ? ' (cerrado en $0)' : ''}`,
+                `${diffIcon} <b>${diffText}</b>${isZeroMistake ? ' (cerrado en $0)' : ''}`,
             );
 
             if (shift?.note) {
@@ -256,7 +261,8 @@ export class TelegramNotifierService {
                 ITEM_VOID: '✂️ ÍTEMS QUITADOS / DEVOLUCIÓN',
                 BATCH_CANCEL: '✂️ TANDA DE MESA ANULADA',
             };
-            const code = payload.saleCode ? `#${escapeHtml(payload.saleCode)}` : 'Sin código';
+            const rawCode = String(payload.saleCode || '').trim();
+            const code = rawCode ? escapeHtml(rawCode.startsWith('#') ? rawCode : `#${rawCode}`) : 'Sin código';
             const lines = [
                 `<b>${titleMap[payload.kind]}</b> (${code})`,
                 `• Monto: <b>${formatClp(payload.amount)}</b>${payload.paid ? ` · Pagado (${paymentMethodLabel(payload.paymentMethod)})` : ' · Sin cobrar'}`,
@@ -279,6 +285,9 @@ export class TelegramNotifierService {
     }
 
     async notifyStoreSettingsChanged(payload: {
+        prevOrdersEnabled?: boolean;
+        prevDeliveryEnabled?: boolean;
+        prevHours?: string | null;
         webOrdersEnabled: boolean;
         webDeliveryEnabled: boolean;
         webHours?: string | null;
@@ -286,17 +295,57 @@ export class TelegramNotifierService {
     }) {
         if (!this.isReady()) return;
         try {
+            const changes: string[] = [];
+
+            if (
+                payload.prevOrdersEnabled !== undefined &&
+                payload.prevOrdersEnabled !== payload.webOrdersEnabled
+            ) {
+                changes.push(
+                    `• Pedidos web: ${payload.webOrdersEnabled ? '🟢 ACTIVADOS' : '🔴 CERRADOS'}`,
+                );
+            }
+
+            if (
+                payload.prevDeliveryEnabled !== undefined &&
+                payload.prevDeliveryEnabled !== payload.webDeliveryEnabled
+            ) {
+                changes.push(
+                    `• Delivery web: ${payload.webDeliveryEnabled ? '🟢 ACTIVADO' : '🟡 PAUSADO (solo retiro)'}`,
+                );
+            }
+
+            if ((payload.prevHours || '') !== (payload.webHours || '')) {
+                const dayDiffs = diffScheduleStrings(payload.prevHours, payload.webHours);
+                if (dayDiffs.length) {
+                    changes.push(...dayDiffs.map((d) => `• ${d}`));
+                } else {
+                    changes.push(`• Horario actualizado`);
+                }
+            }
+
+            // Si no hubo cambios reales (ej. doble clic en Guardar), no spamear
+            if (
+                payload.prevOrdersEnabled !== undefined &&
+                changes.length === 0
+            ) {
+                return;
+            }
+
+            const who = payload.updatedBy ? ` por <b>${escapeHtml(payload.updatedBy)}</b>` : '';
             const lines = [
-                `🌐 <b>CAMBIO EN TIENDA WEB</b>`,
-                `• Pedidos web: ${payload.webOrdersEnabled ? '🟢 Activos' : '🔴 Cerrados'}`,
-                `• Delivery web: ${payload.webDeliveryEnabled ? '🟢 Activo' : '🟡 Pausado (solo retiro)'}`,
+                `🌐 <b>CAMBIO EN TIENDA WEB</b>${who}`,
+                '',
+                ...(changes.length
+                    ? changes
+                    : [
+                          `• Pedidos web: ${payload.webOrdersEnabled ? '🟢 Activos' : '🔴 Cerrados'}`,
+                          `• Delivery web: ${payload.webDeliveryEnabled ? '🟢 Activo' : '🟡 Pausado'}`,
+                      ]),
+                '',
+                `📌 <b>Estado actual:</b> Web ${payload.webOrdersEnabled ? '🟢' : '🔴'} · Delivery ${payload.webDeliveryEnabled ? '🟢' : '🟡'}`,
             ];
-            if (payload.webHours) {
-                lines.push(`• Horario: <code>${escapeHtml(payload.webHours)}</code>`);
-            }
-            if (payload.updatedBy) {
-                lines.push(`• Por: ${escapeHtml(payload.updatedBy)}`);
-            }
+
             await this.sendMessage(lines.join('\n'), { topic: 'ops' });
         } catch (err: any) {
             this.logger.warn(`notifyStoreSettingsChanged error: ${err?.message || err}`);
@@ -452,4 +501,55 @@ export class TelegramNotifierService {
             this.logger.warn(`notifyPedidosYaEvent error: ${err?.message || err}`);
         }
     }
+}
+
+const DAY_LABELS: Record<number, string> = {
+    1: 'Lunes',
+    2: 'Martes',
+    3: 'Miércoles',
+    4: 'Jueves',
+    5: 'Viernes',
+    6: 'Sábado',
+    0: 'Domingo',
+};
+const DAY_ORDER = [1, 2, 3, 4, 5, 6, 0];
+
+function parseScheduleMap(raw?: string | null): Map<number, string> | null {
+    const s = String(raw || '').trim();
+    if (!s) return null;
+    if (!s.includes(';')) {
+        // Horario único para todos los días (ej. "11:30-22:00")
+        const map = new Map<number, string>();
+        for (const d of DAY_ORDER) map.set(d, s);
+        return map;
+    }
+    const map = new Map<number, string>();
+    for (const part of s.split(';')) {
+        const m = /^(\d):(.+)$/.exec(part.trim());
+        if (!m) continue;
+        const day = Number(m[1]);
+        const val = m[2].trim().toLowerCase() === 'closed' ? 'Cerrado' : m[2].trim();
+        map.set(day, val);
+    }
+    return map.size ? map : null;
+}
+
+function diffScheduleStrings(prevRaw?: string | null, nextRaw?: string | null): string[] {
+    const prev = parseScheduleMap(prevRaw);
+    const next = parseScheduleMap(nextRaw);
+    if (!next) return ['Horario vuelto al valor por defecto'];
+
+    const diffs: string[] = [];
+    for (const d of DAY_ORDER) {
+        const before = prev?.get(d);
+        const after = next.get(d) || 'Cerrado';
+        if (before === after) continue;
+        const label = DAY_LABELS[d];
+        if (before) {
+            diffs.push(`<b>${label}:</b> ${escapeHtml(before)} → <b>${escapeHtml(after)}</b>`);
+        } else {
+            diffs.push(`<b>${label}:</b> <b>${escapeHtml(after)}</b>`);
+        }
+    }
+    return diffs;
 }

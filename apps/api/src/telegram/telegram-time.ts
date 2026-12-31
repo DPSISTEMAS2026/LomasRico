@@ -173,6 +173,9 @@ export function paymentMethodLabel(method?: string | null): string {
         MP_POINT: 'MP Point',
         TUU: 'TUU',
         JUNAEB: 'Junaeb',
+        EDENRED: 'Edenred',
+        PLUXEE: 'Pluxee',
+        FOOD_CARD: 'Tarjeta Alimentación',
         OTHER: 'Otro',
     };
     return map[key] || key || 'Otro';

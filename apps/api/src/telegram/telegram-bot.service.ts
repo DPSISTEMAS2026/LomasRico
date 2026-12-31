@@ -572,6 +572,12 @@ export class TelegramBotService implements OnModuleInit {
         const expected = Number(summary.expectedCash ?? last.systemAmount ?? 0);
         const diff = counted - expected;
         const diffIcon = diff === 0 ? '✅' : Math.abs(diff) >= this.notifier.cashDiffAlertThreshold ? '🚨' : '⚠️';
+        const diffText =
+            diff === 0
+                ? 'Cuadrada ($0)'
+                : diff > 0
+                  ? `Sobrante +${formatClp(diff)}`
+                  : `Faltante ${formatClp(diff)}`;
         const totalSales = Object.values(summary.byMethod || {}).reduce((a: number, b: any) => a + (Number(b) || 0), 0);
 
         const lines = [
@@ -581,7 +587,7 @@ export class TelegramBotService implements OnModuleInit {
             `📦 Ventas: <b>${summary.salesCount}</b> · Total: <b>${formatClp(totalSales)}</b>`,
             `• Esperado: <b>${formatClp(expected)}</b>`,
             `• Contado: <b>${formatClp(counted)}</b>`,
-            `${diffIcon} <b>Diferencia: ${diff > 0 ? `+${formatClp(diff)}` : formatClp(diff)}</b>`,
+            `${diffIcon} <b>${diffText}</b>`,
         ];
         if (last.note) lines.push(`📝 Nota: <i>${escapeHtml(last.note)}</i>`);
         return lines.join('\n');
@@ -805,15 +811,18 @@ export class TelegramBotService implements OnModuleInit {
     private async buildStoreView(): Promise<{ text: string; replyMarkup: Record<string, unknown> }> {
         const admin = await this.storeSettings.getAdmin();
         const st = admin.status;
+        const hoursLine = st.closedToday
+            ? 'Cerrado hoy'
+            : `${escapeHtml(st.opensAt || '--:--')} - ${escapeHtml(st.closesAt || '--:--')}`;
         const lines = [
             `🌐 <b>TIENDA WEB — lomasrico.cl</b>`,
             `• Estado ahora: ${st.open && st.ordersEnabled ? '🟢 ABIERTA' : '🔴 CERRADA'}`,
             `• Pedidos web: ${admin.webOrdersEnabled ? '🟢 Activados' : '🔴 Desactivados'}`,
             `• Delivery web: ${admin.webDeliveryEnabled ? '🟢 Activo' : '🟡 Pausado (solo retiro)'}`,
-            `• Horario hoy: <code>${escapeHtml(st.opensAt || '--:--')} - ${escapeHtml(st.closesAt || '--:--')}</code>`,
+            `• Horario hoy: <b>${hoursLine}</b>`,
         ];
         if (admin.updatedBy) {
-            lines.push(`• Último cambio: <i>${escapeHtml(admin.updatedBy)}</i>`);
+            lines.push(`• Último cambio por: <b>${escapeHtml(admin.updatedBy)}</b>`);
         }
 
         const deliveryBtn = admin.webDeliveryEnabled
@@ -847,6 +856,7 @@ export class TelegramBotService implements OnModuleInit {
                 code: true,
                 total: true,
                 paymentStatus: true,
+                shippingData: true,
                 createdAt: true,
                 kitchenTickets: { select: { id: true } },
             },
@@ -855,21 +865,34 @@ export class TelegramBotService implements OnModuleInit {
 
         const approved = webSales.filter((s: any) => s.paymentStatus === 'APPROVED');
         const pending = webSales.filter((s: any) => s.paymentStatus === 'PENDING');
-        const missingKitchen = approved.filter((s: any) => !s.kitchenTickets?.length);
+        const nowMs = Date.now();
+        const scheduledWaiting = approved.filter((s: any) => {
+            if (s.kitchenTickets?.length) return false;
+            const raw = (s.shippingData as any)?.scheduledFor;
+            return raw && new Date(String(raw)).getTime() > nowMs + 60 * 60_000;
+        });
+        const missingKitchen = approved.filter((s: any) => {
+            if (s.kitchenTickets?.length) return false;
+            const raw = (s.shippingData as any)?.scheduledFor;
+            return !(raw && new Date(String(raw)).getTime() > nowMs + 60 * 60_000);
+        });
 
         const lines = [
             `🌐 <b>CHEQUEO PEDIDOS WEB (HOY)</b>`,
-            `• Pagados (APPROVED): <b>${approved.length}</b>`,
-            `• Abandonados (PENDING): <b>${pending.length}</b>`,
+            `• Pagados: <b>${approved.length}</b>`,
+            ...(scheduledWaiting.length ? [`• Programados para más tarde: <b>${scheduledWaiting.length}</b>`] : []),
+            `• Abandonados (sin pagar): <b>${pending.length}</b>`,
         ];
 
         if (missingKitchen.length) {
             lines.push('', `🚨 <b>PAGADOS SIN TICKET EN COCINA (${missingKitchen.length}):</b>`);
             for (const s of missingKitchen.slice(0, 10)) {
-                lines.push(`• #${escapeHtml(s.code || s.id.slice(0, 6))} — ${formatClp(s.total)} (${formatChileTime(s.createdAt)})`);
+                const rawCode = String(s.code || '').trim();
+                const code = rawCode ? (rawCode.startsWith('#') ? rawCode : `#${rawCode}`) : `#${s.id.slice(0, 6)}`;
+                lines.push(`• <b>${escapeHtml(code)}</b> — ${formatClp(s.total)} (${formatChileTime(s.createdAt)})`);
             }
         } else {
-            lines.push('', `✅ Todos los pedidos web pagados llegaron a cocina.`);
+            lines.push('', `✅ Todos los pedidos web pagados de ahora llegaron a cocina.`);
         }
 
         return lines.join('\n');

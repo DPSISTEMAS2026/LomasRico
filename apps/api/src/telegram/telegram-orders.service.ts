@@ -69,6 +69,16 @@ function normalizeSearch(s: string): string {
         .trim();
 }
 
+const AUDIT_ACTION_LABELS: Record<string, string> = {
+    ORDER_CANCEL: 'Pedido anulado',
+    BATCH_CANCEL: 'Tanda anulada',
+    ITEM_VOID: 'Ítems quitados / devolución',
+    DISCOUNT: 'Descuento aplicado',
+    LOYALTY_REDEEM: 'Canje Club Puntos',
+    LOYALTY_REVERT: 'Puntos devueltos',
+    PAID_AFTER_CANCEL: 'Pagado tras anulación',
+};
+
 function formatCode(raw: unknown, fallbackId: string): string {
     const s = String(raw || '').trim();
     if (!s) return `#${fallbackId.slice(0, 6)}`;
@@ -396,10 +406,11 @@ export class TelegramOrdersService {
         if (audits?.length) {
             lines.push('', `🛡️ <b>Registro:</b>`);
             for (const a of audits) {
+                const actionLabel = AUDIT_ACTION_LABELS[String(a.action || '')] || String(a.action || '');
                 const who = a.approverName || a.actorName || '';
                 const amt = a.amount ? ` (${formatClp(Number(a.amount))})` : '';
                 const why = a.reason ? ` — <i>${escapeHtml(a.reason)}</i>` : '';
-                lines.push(`• ${escapeHtml(a.action)}${amt}${who ? ` · ${escapeHtml(who)}` : ''}${why}`);
+                lines.push(`• ${escapeHtml(actionLabel)}${amt}${who ? ` · ${escapeHtml(who)}` : ''}${why}`);
             }
         }
 
